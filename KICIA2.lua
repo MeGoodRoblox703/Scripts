@@ -61117,8 +61117,8 @@ local function watchWeaponAnimator(animator, firstPerson)
 
     animator.AnimationPlayed:Connect(function(track)
         if allowedReplacementTracks[track] then
-            stopPreviousReplacement(animator, track)
-            activeReplacementTracks[animator] = track
+            -- This is one of our own replacement tracks. Leave other
+            -- replacement tracks (such as the looping idle) running.
             return
         end
 
@@ -61135,7 +61135,6 @@ local function watchWeaponAnimator(animator, firstPerson)
         -- Stop only the exact source track being replaced. Unrelated tracks
         -- (including idle, movement, and other weapon animations) are untouched.
         track:Stop(0.05)
-        stopPreviousReplacement(animator, nil)
 
         local ok, replacementTrack = pcall(function()
             return animator:LoadAnimation(getReplacementAnimation(replacementId))
@@ -61144,7 +61143,6 @@ local function watchWeaponAnimator(animator, firstPerson)
         allowedReplacementTracks[replacementTrack] = true
         replacementTrack.Priority = priority
         replacementTrack.Looped = looped
-        activeReplacementTracks[animator] = replacementTrack
         replacementTrack:Play(0.1, 1, speed)
     end)
 end
