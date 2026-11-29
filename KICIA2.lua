@@ -61386,8 +61386,37 @@ local function getWeaponAnimationSoundEffects(weaponName, wantedSlot)
 end
 
 local function playWeaponAnimationSoundEffects(weaponName, slotName, animationTrack)
+    local soundName = tostring(slotName)
+    local animationStopped = false
+
+    -- Remove every matching Sound anywhere under Workspace, including sounds
+    -- parented inside models/folders rather than directly to Workspace.
+    local function cleanupWorkspaceSounds()
+        for _, instance in ipairs(workspace:GetDescendants()) do
+            if instance:IsA("Sound") and instance.Name == soundName then
+                pcall(function() instance:Stop() end)
+                instance:Destroy()
+            end
+        end
+    end
+
+    -- Tie sound lifetime to this animation. When the animation stops, clean
+    -- up all Workspace sounds bearing this animation slot's name.
+    if animationTrack then
+        animationTrack.Stopped:Connect(function()
+            animationStopped = true
+            cleanupWorkspaceSounds()
+        end)
+
+        -- Handle a track that was already stopped before the listener attached.
+        if not animationTrack.IsPlaying then
+            animationStopped = true
+            cleanupWorkspaceSounds()
+        end
+    end
+
     local effects = getWeaponAnimationSoundEffects(weaponName, slotName)
-    print("[AnimationSoundEffect] Triggered:", tostring(weaponName), tostring(slotName), "cue count:", #effects)
+    print("[AnimationSoundEffect] Triggered:", tostring(weaponName), soundName, "cue count:", #effects)
 
     if #effects == 0 then
         warn("[AnimationSoundEffect] No sound cues found for this weapon/animation slot.")
@@ -61402,10 +61431,14 @@ local function playWeaponAnimationSoundEffects(weaponName, slotName, animationTr
             continue
         end
 
-        -- Create a distinct Sound instance for every cue and parent it
-        -- directly to Workspace as requested.
+        -- Do not create or play a cue if its animation has already stopped.
+        if animationStopped or (animationTrack and not animationTrack.IsPlaying) then
+            cleanupWorkspaceSounds()
+            break
+        end
+
         local sound = Instance.new("Sound")
-        sound.Name = tostring(slotName)
+        sound.Name = soundName
         sound.SoundId = soundId
         sound.Volume = 1
         sound.PlaybackSpeed = math.clamp(tonumber(effect.Speed) or 1, 0.05, 5)
@@ -61422,14 +61455,16 @@ local function playWeaponAnimationSoundEffects(weaponName, slotName, animationTr
             "speed:", sound.PlaybackSpeed, "pitch:", pitchShift.Octave)
 
         task.delay(delaySeconds, function()
+            if animationStopped or (animationTrack and not animationTrack.IsPlaying) then
+                cleanupWorkspaceSounds()
+                return
+            end
+
             if not sound.Parent then
                 warn("[AnimationSoundEffect] Sound was removed before playback:", soundId)
                 return
             end
 
-            -- Do not gate playback on animationTrack.IsPlaying: Roblox can
-            -- report the track stopped during transitions even when this cue
-            -- should still fire at its configured timestamp.
             local endedConnection
             endedConnection = sound.Ended:Connect(function()
                 if endedConnection then
@@ -61453,8 +61488,6 @@ local function playWeaponAnimationSoundEffects(weaponName, slotName, animationTr
                 return
             end
 
-            -- Keep the instance alive long enough for normal playback and
-            -- clean it up if the asset never loads or cannot be played.
             debris:AddItem(sound, 30)
         end)
     end
