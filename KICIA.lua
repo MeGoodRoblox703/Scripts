@@ -606,6 +606,28 @@ local v86 = {
     [200] = 26,
 }
 
+task.spawn(function()
+    while true do
+        local viewModels = workspace:FindFirstChild("ViewModels")
+
+        if viewModels then
+            local firstPerson = viewModels:FindFirstChild("FirstPerson", true)
+
+            if firstPerson and firstPerson:IsA("Model") then
+                local animationController = firstPerson:FindFirstChild("AnimationController")
+                local animator = animationController and animationController:FindFirstChild("Animator")
+
+                if animator then
+                    print("Animator found:", animator:GetFullName())
+                end
+            end
+        end
+
+        task.wait(2)
+    end
+end)
+
+-- Rest of your script continues here
 --  Environment Kicia's modules expect: the module table and the aliases its
 --  loader set up before them (v102 = rawget, v103 = rawset, v107 = pcall).
 local tbl17: { [string]: any } = { cache = {} }
