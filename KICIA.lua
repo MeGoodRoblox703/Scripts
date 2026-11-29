@@ -60923,16 +60923,12 @@ local function getSkinModelAnimationReplacement(animationId, animationObject)
     return nil
 end
 
--- Lightweight animation hook. The previous diagnostic hook inspected the
--- receiver and packed arguments on EVERY namecall, which can add substantial
--- overhead to camera, character, and UI code. Only inspect LoadAnimation.
-local _skinAnimHookInstalled = getgenv().KiciaSkinModelAnimationHookInstalledV5 == true
+-- Lightweight animation hook. Only inspect LoadAnimation calls. This version
+-- changes the source Animation object's AnimationId directly for the duration
+-- of LoadAnimation, then restores the source ID after the track is created.
+-- No cloned Animation objects are created.
+local _skinAnimHookInstalled = getgenv().KiciaSkinModelAnimationHookInstalledV6 == true
 local _skinAnimOldNamecall
-local _skinAnimReplacementObjects = getgenv().KiciaSkinAnimReplacementObjects
-if type(_skinAnimReplacementObjects) ~= "table" then
-    _skinAnimReplacementObjects = {}
-    getgenv().KiciaSkinAnimReplacementObjects = _skinAnimReplacementObjects
-end
 
 if not _skinAnimHookInstalled then
     local hookmeta = K.fn("hookmetamethod")
@@ -60959,25 +60955,27 @@ if not _skinAnimHookInstalled then
                         local replacementId = getSkinModelAnimationReplacement(sourceId, animationObject)
                         print("[Kicia][AnimScan] LoadAnimation:", tostring(sourceId), "replacement:", tostring(replacementId))
                         if replacementId and replacementId ~= normalizeModelAnimationId(sourceId) then
-                            local cloneOk, replacementAnimation = pcall(function()
-                                local clone = Instance.new("Animation")
-                                clone.Name = animationObject.Name .. "_KiciaReplacement"
-                                clone.AnimationId = replacementId
-                                clone.Parent = animationObject.Parent
-                                return clone
+                            -- Set the actual AnimationId on the detected object,
+                            -- call LoadAnimation while the replacement is active,
+                            -- then restore the original ID for future game logic.
+                            local setOk, setError = pcall(function()
+                                animationObject.AnimationId = replacementId
                             end)
-                            if cloneOk and replacementAnimation then
-                                table.insert(_skinAnimReplacementObjects, replacementAnimation)
-                                args[1] = replacementAnimation
+                            if setOk then
+                                print("[Kicia][AnimScan] Direct AnimationId swap:",
+                                    tostring(sourceId), "->", tostring(animationObject.AnimationId))
                                 local callOk, results = pcall(function()
                                     return table.pack(_skinAnimOldNamecall(self, table.unpack(args, 1, args.n)))
+                                end)
+                                pcall(function()
+                                    animationObject.AnimationId = sourceId
                                 end)
                                 if callOk then
                                     return table.unpack(results, 1, results.n)
                                 end
                                 warn("[Kicia] Replacement LoadAnimation failed: " .. tostring(results))
                             else
-                                warn("[Kicia] Could not create replacement Animation: " .. tostring(replacementAnimation))
+                                warn("[Kicia] Could not set Animation.AnimationId: " .. tostring(setError))
                             end
                         end
                     else
@@ -60991,8 +60989,8 @@ if not _skinAnimHookInstalled then
             _skinAnimOldNamecall = hookmeta(game, "__namecall", newclosure and newclosure(wrapper) or wrapper)
         end)
         if hookOk then
-            getgenv().KiciaSkinModelAnimationHookInstalledV5 = true
-            print("[Kicia][AnimScan] Lightweight LoadAnimation hook installed.")
+            getgenv().KiciaSkinModelAnimationHookInstalledV6 = true
+            print("[Kicia][AnimScan] Direct AnimationId replacement hook installed (V6).")
         else
             warn("[Kicia] Could not install local model animation replacement hook.")
         end
