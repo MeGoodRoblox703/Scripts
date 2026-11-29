@@ -17,6 +17,266 @@ local _SoundService = game:GetService("SoundService")
 local _Lighting = game:GetService("Lighting")
 local _player = Players.LocalPlayer
 
+--========================================================
+-- KICIA INDEPENDENT OUTPUT CONSOLE
+--========================================================
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+local OriginalPrint = print
+local OriginalWarn = warn
+local OriginalError = error
+
+local logs = {}
+local MAX_LOGS = 500
+local consoleEnabled = true
+
+-- GUI parent
+local parent
+
+pcall(function()
+    if typeof(gethui) == "function" then
+        parent = gethui()
+    end
+end)
+
+if not parent then
+    parent = game:GetService("CoreGui")
+end
+
+if not parent then
+    parent = player:WaitForChild("PlayerGui")
+end
+
+-- Remove previous console
+pcall(function()
+    local old = parent:FindFirstChild("KICIA_OutputConsole")
+    if old then old:Destroy() end
+end)
+
+-- GUI
+local gui = Instance.new("ScreenGui")
+gui.Name = "KICIA_OutputConsole"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.Parent = parent
+
+local window = Instance.new("Frame")
+window.Size = UDim2.fromOffset(650, 400)
+window.Position = UDim2.new(0.5, -325, 0.5, -200)
+window.BackgroundColor3 = Color3.fromRGB(17, 19, 25)
+window.BorderSizePixel = 0
+window.Parent = gui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 8)
+corner.Parent = window
+
+local outline = Instance.new("UIStroke")
+outline.Color = Color3.fromRGB(65, 110, 180)
+outline.Thickness = 1.5
+outline.Parent = window
+
+-- Header
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 40)
+header.BackgroundColor3 = Color3.fromRGB(28, 34, 47)
+header.BorderSizePixel = 0
+header.Parent = window
+
+local heading = Instance.new("TextLabel")
+heading.Size = UDim2.new(1, -150, 1, 0)
+heading.Position = UDim2.fromOffset(12, 0)
+heading.BackgroundTransparency = 1
+heading.Text = "KICIA  /  OUTPUT CONSOLE"
+heading.TextColor3 = Color3.fromRGB(220, 235, 255)
+heading.Font = Enum.Font.GothamBold
+heading.TextSize = 14
+heading.TextXAlignment = Enum.TextXAlignment.Left
+heading.Parent = header
+
+local function button(text, x, width)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.fromOffset(width, 27)
+    b.Position = UDim2.new(1, x, 0, 6)
+    b.BackgroundColor3 = Color3.fromRGB(48, 61, 82)
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.Text = text
+    b.Font = Enum.Font.GothamSemibold
+    b.TextSize = 11
+    b.BorderSizePixel = 0
+    b.Parent = header
+
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, 4)
+    c.Parent = b
+
+    return b
+end
+
+local clearButton = button("CLEAR", -105, 55)
+local closeButton = button("X", -40, 28)
+
+-- Log output
+local output = Instance.new("ScrollingFrame")
+output.Position = UDim2.fromOffset(10, 50)
+output.Size = UDim2.new(1, -20, 1, -60)
+output.BackgroundColor3 = Color3.fromRGB(10, 12, 17)
+output.BorderSizePixel = 0
+output.ScrollBarThickness = 6
+output.AutomaticCanvasSize = Enum.AutomaticSize.Y
+output.CanvasSize = UDim2.new()
+output.Parent = window
+
+local outputCorner = Instance.new("UICorner")
+outputCorner.CornerRadius = UDim.new(0, 5)
+outputCorner.Parent = output
+
+local padding = Instance.new("UIPadding")
+padding.PaddingTop = UDim.new(0, 8)
+padding.PaddingLeft = UDim.new(0, 8)
+padding.PaddingRight = UDim.new(0, 8)
+padding.Parent = output
+
+local layout = Instance.new("UIListLayout")
+layout.Padding = UDim.new(0, 3)
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+layout.Parent = output
+
+local function getLogColor(kind)
+    if kind == "WARN" then
+        return Color3.fromRGB(255, 190, 90)
+    elseif kind == "ERROR" then
+        return Color3.fromRGB(255, 105, 105)
+    end
+
+    return Color3.fromRGB(205, 220, 240)
+end
+
+local function refresh()
+    if not consoleEnabled then return end
+
+    for _, child in ipairs(output:GetChildren()) do
+        if child:IsA("TextLabel") then
+            child:Destroy()
+        end
+    end
+
+    for index, entry in ipairs(logs) do
+        local label = Instance.new("TextLabel")
+        label.Size = UDim2.new(1, -4, 0, 0)
+        label.AutomaticSize = Enum.AutomaticSize.Y
+        label.BackgroundTransparency = 1
+        label.Text = entry.Message
+        label.TextColor3 = getLogColor(entry.Kind)
+        label.Font = Enum.Font.Code
+        label.TextSize = 12
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.TextYAlignment = Enum.TextYAlignment.Top
+        label.TextWrapped = true
+        label.LayoutOrder = index
+        label.Parent = output
+    end
+
+    task.defer(function()
+        if output.Parent then
+            output.CanvasPosition = Vector2.new(
+                0,
+                math.max(0, output.AbsoluteCanvasSize.Y)
+            )
+        end
+    end)
+end
+
+-- Capture output
+local function capture(kind, ...)
+    local parts = {}
+
+    for index = 1, select("#", ...) do
+        local value = select(index, ...)
+        parts[index] = tostring(value)
+    end
+
+    local message = table.concat(parts, " ")
+
+    table.insert(logs, {
+        Kind = kind,
+        Message = "[" .. os.date("%H:%M:%S") .. "] [" ..
+            kind .. "] " .. message
+    })
+
+    while #logs > MAX_LOGS do
+        table.remove(logs, 1)
+    end
+
+    refresh()
+end
+
+-- Replace logging functions
+print = function(...)
+    capture("INFO", ...)
+    OriginalPrint(...)
+end
+
+warn = function(...)
+    capture("WARN", ...)
+    OriginalWarn(...)
+end
+
+error = function(message, level)
+    capture("ERROR", message)
+    OriginalError(message, level)
+end
+
+-- Buttons
+clearButton.MouseButton1Click:Connect(function()
+    table.clear(logs)
+    refresh()
+end)
+
+closeButton.MouseButton1Click:Connect(function()
+    consoleEnabled = false
+    gui:Destroy()
+end)
+
+-- Dragging
+local dragging = false
+local dragStart
+local startPosition
+
+header.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragging = true
+        dragStart = input.Position
+        startPosition = window.Position
+
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                dragging = false
+            end
+        end)
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+    if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+        local delta = input.Position - dragStart
+
+        window.Position = UDim2.new(
+            startPosition.X.Scale,
+            startPosition.X.Offset + delta.X,
+            startPosition.Y.Scale,
+            startPosition.Y.Offset + delta.Y
+        )
+    end
+end)
+
+capture("INFO", "KICIA output console initialized.")
+capture("INFO", "Waiting for script output...")
+
+
 local rawget, rawset = rawget, rawset
 
 function K.fn(name)
@@ -60729,12 +60989,25 @@ task.spawn(function()
     if playerGui then startRivalsSkinVisualTracking() end
 end)
 
--- Replace configured first-person/model animations when the client loads them.
--- This intentionally does NOT depend on a modified HUD icon or equipped skin:
--- every saved OriginalId -> ReplacementId pair is eligible.
+
+-- Local viewmodel-only animation replacement.
+-- Never intercept enemy, NPC, or character animation loads.
+
 local function normalizeModelAnimationId(value)
     value = tostring(value or "")
     local digits = value:match("rbxassetid://(%d+)") or value:match("^(%d+)$")
+    return digits and ("rbxassetid://" .. digits) or nil
+end
+
+--========================================================
+-- FIRST-PERSON WEAPON ANIMATION REPLACER
+--========================================================
+
+local function normalizeModelAnimationId(value)
+    value = tostring(value or "")
+    local digits = value:match("rbxassetid://(%d+)")
+        or value:match("^(%d+)$")
+
     return digits and ("rbxassetid://" .. digits) or nil
 end
 
@@ -60745,10 +61018,16 @@ local function getSkinModelAnimationReplacement(animationId)
     for _, skins in pairs(skinVisualOverrides) do
         if type(skins) == "table" then
             for _, entry in pairs(skins) do
-                if type(entry) == "table" and type(entry.ModelAnimations) == "table" then
+                if type(entry) == "table"
+                    and type(entry.ModelAnimations) == "table" then
+
                     for _, pair in ipairs(entry.ModelAnimations) do
-                        local originalId = normalizeModelAnimationId(pair.OriginalId)
-                        local replacementId = normalizeModelAnimationId(pair.ReplacementId)
+                        local originalId =
+                            normalizeModelAnimationId(pair.OriginalId)
+
+                        local replacementId =
+                            normalizeModelAnimationId(pair.ReplacementId)
+
                         if originalId == normalized and replacementId then
                             return replacementId
                         end
@@ -60761,69 +61040,96 @@ local function getSkinModelAnimationReplacement(animationId)
     return nil
 end
 
-local _skinAnimHookInstalled = getgenv().KiciaSkinModelAnimationHookInstalled == true
-local _skinAnimOldNamecall
--- Keep replacement Animation instances alive because Roblox may resolve the
--- animation asset asynchronously after LoadAnimation returns.
-local _skinAnimReplacementObjects = getgenv().KiciaSkinAnimReplacementObjects
-if type(_skinAnimReplacementObjects) ~= "table" then
-    _skinAnimReplacementObjects = {}
-    getgenv().KiciaSkinAnimReplacementObjects = _skinAnimReplacementObjects
+-- Only intercept animations loaded by the local first-person viewmodel.
+local Players = game:GetService("Players")
+local LocalPlayer = Players.LocalPlayer
+
+local function isLocalFirstPersonAnimator(animator)
+    if not animator or not animator:IsA("Animator") then
+        return false
+    end
+
+    local firstPerson = workspace:FindFirstChild("ViewModels")
+    firstPerson = firstPerson and firstPerson:FindFirstChild("FirstPerson")
+
+    if not firstPerson then return false end
+
+    local current = animator.Parent
+
+    while current and current ~= firstPerson do
+        if current:IsA("Model")
+            and current.Name:find(LocalPlayer.Name, 1, true) then
+            return true
+        end
+
+        current = current.Parent
+    end
+
+    return false
 end
 
-if not _skinAnimHookInstalled then
-    local hookmeta = K.fn("hookmetamethod")
-    local getnamecall = K.fn("getnamecallmethod")
-    local newclosure = K.fn("newcclosure")
-    if hookmeta and getnamecall then
-        local hookOk = pcall(function()
-            local wrapper = function(self, ...)
-                local method = getnamecall()
-                if method == "LoadAnimation" and typeof(self) == "Instance"
-                    and (self:IsA("Animator") or self:IsA("Humanoid") or self:IsA("AnimationController")) then
-                    local args = table.pack(...)
-                    local animationObject = args[1]
-                    if typeof(animationObject) == "Instance" and animationObject:IsA("Animation") then
-                        local sourceId = animationObject.AnimationId
-                        local normalizedSourceId = normalizeModelAnimationId(sourceId)
-                        local replacementId = getSkinModelAnimationReplacement(sourceId)
-                        if replacementId and replacementId ~= normalizedSourceId then
-                            local cloneOk, replacementAnimation = pcall(function()
-                                local clone = Instance.new("Animation")
-                                clone.Name = animationObject.Name .. "_KiciaReplacement"
-                                clone.AnimationId = replacementId
-                                clone.Parent = animationObject.Parent
-                                return clone
-                            end)
-                            if cloneOk and replacementAnimation then
-                                table.insert(_skinAnimReplacementObjects, replacementAnimation)
-                                args[1] = replacementAnimation
-                                local callOk, results = pcall(function()
-                                    return table.pack(_skinAnimOldNamecall(self, table.unpack(args, 1, args.n)))
-                                end)
-                                if callOk then
-                                    return table.unpack(results, 1, results.n)
-                                end
-                                warn("[Kicia] Replacement LoadAnimation failed: " .. tostring(results))
-                            else
-                                warn("[Kicia] Could not create replacement Animation: " .. tostring(replacementAnimation))
-                            end
-                        end
-                    end
+local hookFunction = getgenv().hookmetamethod
+local getMethod = getgenv().getnamecallmethod
+local newClosure = getgenv().newcclosure or function(f) return f end
+
+if type(hookFunction) == "function"
+    and type(getMethod) == "function"
+    and not getgenv().KiciaAnimationHookInstalled then
+
+    getgenv().KiciaAnimationHookInstalled = true
+
+    local oldNamecall
+
+    oldNamecall = hookFunction(game, "__namecall", newClosure(function(self, ...)
+        if getMethod() == "LoadAnimation"
+            and typeof(self) == "Instance"
+            and self:IsA("Animator")
+            and isLocalFirstPersonAnimator(self) then
+
+            local args = table.pack(...)
+            local animation = args[1]
+
+            if typeof(animation) == "Instance"
+                and animation:IsA("Animation") then
+
+                local originalId = animation.AnimationId
+                local replacementId =
+                    getSkinModelAnimationReplacement(originalId)
+
+                if replacementId then
+                    animation.AnimationId = replacementId
+
+                    local results = table.pack(
+                        oldNamecall(self, table.unpack(args, 1, args.n))
+                    )
+
+                    animation.AnimationId = originalId
+
+                    print("[KICIA Animation] Replaced",
+                        originalId, "->", replacementId)
+
+                    return table.unpack(results, 1, results.n)
                 end
-                return _skinAnimOldNamecall(self, ...)
             end
-            _skinAnimOldNamecall = hookmeta(game, "__namecall", newclosure and newclosure(wrapper) or wrapper)
-        end)
-        if hookOk then
-            getgenv().KiciaSkinModelAnimationHookInstalled = true
-        else
-            warn("[Kicia] Could not install local model animation replacement hook.")
         end
-    else
-        warn("[Kicia] Executor lacks hookmetamethod/getnamecallmethod; model animation replacement is saved but cannot run here.")
-    end
+
+        return oldNamecall(self, ...)
+    end))
+
+    print("[KICIA Animation] First-person replacement hook installed.")
+else
+    warn("[KICIA Animation] Animation hook unavailable or already installed.")
 end
+
+local Players = game:GetService("Players")
+local LocalPlayer = Players.LocalPlayer
+
+local replacementObjects = getgenv().KiciaSkinAnimReplacementObjects
+if type(replacementObjects) ~= "table" then
+    replacementObjects = {}
+    getgenv().KiciaSkinAnimReplacementObjects = replacementObjects
+end
+
 
 v134 = v123:AddTextBox({ Label = "Search Skins" })
 v135 = v123:AddSkinChanger({ HeightMode = "Fill", State = "Loading" })
@@ -68065,192 +68371,4 @@ print("[Kicia] please rejoin it broke lolz.")
 _ls.Enabled = false
 end
 end)
-end)
-
---==========================================================================
---  Independent live console window (F8 toggles visibility).
---  Uses LogService.MessageOut instead of replacing print/warn/error, so it
---  does not intercept or interfere with animation functions.
---==========================================================================
-task.spawn(function()
-    local ok, err = pcall(function()
-        local Players = game:GetService("Players")
-        local LogService = game:GetService("LogService")
-        local UserInputService = game:GetService("UserInputService")
-        local player = Players.LocalPlayer or Players.PlayerAdded:Wait()
-        local playerGui = player:WaitForChild("PlayerGui", 20)
-
-        local parent
-        local gethuiFn = K and K.fn and K.fn("gethui")
-        if gethuiFn then
-            local success, result = pcall(gethuiFn)
-            if success and result then parent = result end
-        end
-        if not parent then
-            local coreGui = game:GetService("CoreGui")
-            parent = coreGui
-        end
-        if not parent then parent = playerGui end
-        if not parent then return end
-
-        local old = parent:FindFirstChild("KiciaLiveConsole")
-        if old then old:Destroy() end
-
-        local gui = Instance.new("ScreenGui")
-        gui.Name = "KiciaLiveConsole"
-        gui.ResetOnSpawn = false
-        gui.IgnoreGuiInset = true
-        gui.DisplayOrder = 100000
-        gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-        gui.Parent = parent
-
-        local frame = Instance.new("Frame")
-        frame.Name = "Window"
-        frame.Size = UDim2.fromOffset(620, 330)
-        frame.Position = UDim2.new(1, -640, 1, -355)
-        frame.BackgroundColor3 = Color3.fromRGB(10, 15, 24)
-        frame.BorderSizePixel = 0
-        frame.Active = true
-        frame.Parent = gui
-        Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
-        local stroke = Instance.new("UIStroke")
-        stroke.Color = Color3.fromRGB(40, 115, 190)
-        stroke.Transparency = 0.2
-        stroke.Parent = frame
-
-        local top = Instance.new("Frame")
-        top.Name = "TitleBar"
-        top.Size = UDim2.new(1, 0, 0, 34)
-        top.BackgroundColor3 = Color3.fromRGB(17, 31, 49)
-        top.BorderSizePixel = 0
-        top.Parent = frame
-        Instance.new("UICorner", top).CornerRadius = UDim.new(0, 8)
-
-        local title = Instance.new("TextLabel")
-        title.BackgroundTransparency = 1
-        title.Position = UDim2.fromOffset(12, 0)
-        title.Size = UDim2.new(1, -150, 1, 0)
-        title.Font = Enum.Font.GothamBold
-        title.Text = "KICIA  /  LIVE CONSOLE"
-        title.TextColor3 = Color3.fromRGB(220, 235, 255)
-        title.TextSize = 12
-        title.TextXAlignment = Enum.TextXAlignment.Left
-        title.Parent = top
-
-        local function makeButton(name, textValue, xOffset, width)
-            local button = Instance.new("TextButton")
-            button.Name = name
-            button.Size = UDim2.fromOffset(width, 24)
-            button.Position = UDim2.new(1, xOffset, 0, 5)
-            button.BackgroundColor3 = Color3.fromRGB(31, 54, 79)
-            button.BorderSizePixel = 0
-            button.Font = Enum.Font.GothamBold
-            button.Text = textValue
-            button.TextColor3 = Color3.fromRGB(225, 238, 255)
-            button.TextSize = 11
-            button.Parent = top
-            Instance.new("UICorner", button).CornerRadius = UDim.new(0, 5)
-            return button
-        end
-        local clearButton = makeButton("Clear", "CLEAR", -100, 44)
-        local hideButton = makeButton("Hide", "HIDE", -50, 40)
-
-        local output = Instance.new("ScrollingFrame")
-        output.Name = "Output"
-        output.Position = UDim2.fromOffset(8, 42)
-        output.Size = UDim2.new(1, -16, 1, -50)
-        output.BackgroundColor3 = Color3.fromRGB(5, 9, 15)
-        output.BorderSizePixel = 0
-        output.ScrollBarThickness = 6
-        output.CanvasSize = UDim2.new()
-        output.AutomaticCanvasSize = Enum.AutomaticSize.Y
-        output.Parent = frame
-        Instance.new("UICorner", output).CornerRadius = UDim.new(0, 5)
-        local layout = Instance.new("UIListLayout")
-        layout.Padding = UDim.new(0, 2)
-        layout.SortOrder = Enum.SortOrder.LayoutOrder
-        layout.Parent = output
-        local padding = Instance.new("UIPadding")
-        padding.PaddingTop = UDim.new(0, 6)
-        padding.PaddingBottom = UDim.new(0, 6)
-        padding.PaddingLeft = UDim.new(0, 7)
-        padding.PaddingRight = UDim.new(0, 7)
-        padding.Parent = output
-
-        local lineCount = 0
-        local function addLine(message, messageType)
-            lineCount += 1
-            local line = Instance.new("TextLabel")
-            line.Name = "LogLine"
-            line.LayoutOrder = lineCount
-            line.BackgroundTransparency = 1
-            line.Size = UDim2.new(1, -4, 0, 16)
-            line.AutomaticSize = Enum.AutomaticSize.Y
-            line.Font = Enum.Font.Code
-            line.TextSize = 12
-            line.TextXAlignment = Enum.TextXAlignment.Left
-            line.TextYAlignment = Enum.TextYAlignment.Top
-            line.TextWrapped = true
-            local prefix = "[INFO] "
-            line.TextColor3 = Color3.fromRGB(195, 215, 235)
-            if messageType == Enum.MessageType.MessageWarning then
-                prefix = "[WARN] "
-                line.TextColor3 = Color3.fromRGB(255, 195, 90)
-            elseif messageType == Enum.MessageType.MessageError then
-                prefix = "[ERROR] "
-                line.TextColor3 = Color3.fromRGB(255, 105, 115)
-            end
-            line.Text = prefix .. tostring(message)
-            line.Parent = output
-            while #output:GetChildren() > 255 do
-                for _, child in ipairs(output:GetChildren()) do
-                    if child:IsA("TextLabel") then child:Destroy(); break end
-                end
-            end
-            task.defer(function()
-                output.CanvasPosition = Vector2.new(0, math.max(0, output.AbsoluteCanvasSize.Y))
-            end)
-        end
-
-        clearButton.MouseButton1Click:Connect(function()
-            for _, child in ipairs(output:GetChildren()) do
-                if child:IsA("TextLabel") then child:Destroy() end
-            end
-            lineCount = 0
-        end)
-        hideButton.MouseButton1Click:Connect(function() frame.Visible = false end)
-        UserInputService.InputBegan:Connect(function(input, processed)
-            if not processed and input.KeyCode == Enum.KeyCode.F8 then
-                frame.Visible = not frame.Visible
-            end
-        end)
-
-        -- Basic title-bar dragging without any hooks into the game's code.
-        local dragging, dragStart, startPosition = false, nil, nil
-        top.InputBegan:Connect(function(input)
-            if input.UserInputType == Enum.UserInputType.MouseButton1 then
-                dragging = true
-                dragStart = input.Position
-                startPosition = frame.Position
-            end
-        end)
-        UserInputService.InputChanged:Connect(function(input)
-            if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
-                local delta = input.Position - dragStart
-                frame.Position = UDim2.new(startPosition.X.Scale, startPosition.X.Offset + delta.X,
-                    startPosition.Y.Scale, startPosition.Y.Offset + delta.Y)
-            end
-        end)
-        UserInputService.InputEnded:Connect(function(input)
-            if input.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
-        end)
-
-        LogService.MessageOut:Connect(addLine)
-        addLine("Live console connected. Press F8 to show/hide this window.", Enum.MessageType.MessageOutput)
-        addLine("Animation replacement hook remains independent of this console.", Enum.MessageType.MessageOutput)
-    end)
-    if not ok then
-        -- Do not throw from optional console setup or disrupt Kicia startup.
-        pcall(function() warn("[Kicia Console] UI setup failed: " .. tostring(err)) end)
-    end
 end)
