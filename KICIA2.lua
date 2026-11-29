@@ -59918,6 +59918,7 @@ local function saveSkinVisualOverrides()
                                 and type(pair.ReplacementId) == "string" and pair.OriginalId ~= ""
                                 and pair.ReplacementId ~= "" then
                                 table.insert(clean.ModelAnimations, {
+                                    Slot = type(pair.Slot) == "string" and pair.Slot or "",
                                     OriginalId = pair.OriginalId,
                                     ReplacementId = pair.ReplacementId,
                                 })
@@ -59979,6 +59980,7 @@ local function loadSkinVisualOverrides()
                                 and type(pair.ReplacementId) == "string" and pair.OriginalId ~= ""
                                 and pair.ReplacementId ~= "" then
                                 table.insert(clean.ModelAnimations, {
+                                    Slot = type(pair.Slot) == "string" and pair.Slot or "",
                                     OriginalId = pair.OriginalId,
                                     ReplacementId = pair.ReplacementId,
                                 })
@@ -60350,6 +60352,7 @@ local skinModelAnimationHeading = skinEditSection:AddLabel({
 local skinModelAnimationRows = {}
 local skinEditStatus
 local skinAnimationPresetSlots = {
+    "Equip",
     "Idle",
     "Sprint",
     "Shoot",
@@ -60384,7 +60387,7 @@ local skinEditSave = skinEditSection:AddButton({
     Label = "Save All Skin Edits",
 })
 skinEditStatus = skinEditSection:AddLabel({
-    Label = "Edit skin names and icons. Animation presets are fixed: Idle, Sprint, Shoot, Inspect, Reload, and Reload Empty.",
+    Label = "Edit skin names and icons. Animation presets are fixed: Equip, Idle, Sprint, Shoot, Inspect, Reload, and Reload Empty.",
     TextColor = Color3.fromRGB(105, 190, 255),
 })
 
@@ -61044,7 +61047,7 @@ local function getWeaponAnimationReplacement(weaponName, animationId)
     if not normalized then return nil end
 
     local function collect(weaponSkins)
-        local foundId, ambiguous = nil, false
+        local foundId, foundSlot, ambiguous = nil, nil, false
         if type(weaponSkins) ~= "table" then return nil, false end
         for _, entry in pairs(weaponSkins) do
             if type(entry) == "table" and type(entry.ModelAnimations) == "table" then
@@ -61052,34 +61055,36 @@ local function getWeaponAnimationReplacement(weaponName, animationId)
                     local originalId = normalizeModelAnimationId(pair.OriginalId)
                     local replacementId = normalizeModelAnimationId(pair.ReplacementId)
                     if originalId == normalized and replacementId then
-                        if foundId and foundId ~= replacementId then
+                        local slot = type(pair.Slot) == "string" and pair.Slot or ""
+                        if foundId and (foundId ~= replacementId or foundSlot ~= slot) then
                             ambiguous = true
                         else
-                            foundId = replacementId
+                            foundId, foundSlot = replacementId, slot
                         end
                     end
                 end
             end
         end
-        return ambiguous and nil or foundId, ambiguous
+        if ambiguous then return nil, true, nil end
+        return foundId, false, foundSlot
     end
 
     if weaponName then
-        local replacement, ambiguous = collect(skinVisualOverrides[weaponName])
+        local replacement, ambiguous, slot = collect(skinVisualOverrides[weaponName])
         if ambiguous then return nil end
-        if replacement then return replacement end
+        if replacement then return replacement, slot end
     end
 
-    local uniqueReplacement, found = nil, false
+    local uniqueReplacement, uniqueSlot, found = nil, nil, false
     for _, weaponSkins in pairs(skinVisualOverrides) do
-        local replacement, ambiguous = collect(weaponSkins)
+        local replacement, ambiguous, slot = collect(weaponSkins)
         if ambiguous then return nil end
         if replacement then
-            if found and replacement ~= uniqueReplacement then return nil end
-            uniqueReplacement, found = replacement, true
+            if found and (replacement ~= uniqueReplacement or slot ~= uniqueSlot) then return nil end
+            uniqueReplacement, uniqueSlot, found = replacement, slot, true
         end
     end
-    return found and uniqueReplacement or nil
+    return found and uniqueReplacement or nil, found and uniqueSlot or nil
 end
 
 local replacementAnimationCache = {}
@@ -61100,16 +61105,30 @@ local function getReplacementAnimation(replacementId)
     return animation
 end
 
-local function stopAnimatorReplacementTracks(animator)
+local function stopAnimatorReplacementTracks(animator, slotsToStop)
     local tracks = activeReplacementTracks[animator]
     if not tracks then return end
-    for sourceId, replacementTrack in pairs(tracks) do
-        if replacementTrack then
-            pcall(function() replacementTrack:Stop(0.05) end)
+    for sourceId, record in pairs(tracks) do
+        local replacementTrack = type(record) == "table" and record.Track or record
+        local slot = type(record) == "table" and record.Slot or ""
+        if not slotsToStop or slotsToStop[slot] then
+            if replacementTrack then pcall(function() replacementTrack:Stop(0.05) end) end
+            tracks[sourceId] = nil
         end
-        tracks[sourceId] = nil
     end
-    activeReplacementTracks[animator] = nil
+    if next(tracks) == nil then activeReplacementTracks[animator] = nil end
+end
+
+local function stopConflictingReplacementTracks(animator, incomingSlot)
+    if incomingSlot == "Equip" or incomingSlot == "Shoot" or incomingSlot == "Reload" or incomingSlot == "Reload Empty" then
+        stopAnimatorReplacementTracks(animator)
+    elseif incomingSlot == "Idle" then
+        stopAnimatorReplacementTracks(animator, { Equip = true })
+    elseif incomingSlot == "Sprint" then
+        stopAnimatorReplacementTracks(animator, { Idle = true })
+    elseif incomingSlot == "Inspect" then
+        stopAnimatorReplacementTracks(animator, { Sprint = true, Idle = true })
+    end
 end
 
 local function watchWeaponAnimator(animator, firstPerson)
@@ -61132,7 +61151,7 @@ local function watchWeaponAnimator(animator, firstPerson)
         local sourceAnimation = track.Animation
         if not sourceAnimation then return end
         local weaponName = getWeaponNameForAnimator(animator, firstPerson)
-        local replacementId = getWeaponAnimationReplacement(weaponName, sourceAnimation.AnimationId)
+        local replacementId, replacementSlot = getWeaponAnimationReplacement(weaponName, sourceAnimation.AnimationId)
         if not replacementId then return end
 
         local priority = track.Priority
@@ -61140,19 +61159,13 @@ local function watchWeaponAnimator(animator, firstPerson)
         local speed = track.Speed
         local sourceId = normalizeModelAnimationId(sourceAnimation.AnimationId)
 
-        -- Replacement animations are mutually exclusive: whenever a new
-        -- mapped source animation loads (sprint, equip, idle, etc.), stop
-        -- every older replacement on this Animator before starting it.
+        -- Apply the requested priority rules while allowing unrelated
+        -- animation slots (for example Shoot) to coexist.
+        stopConflictingReplacementTracks(animator, replacementSlot)
         local tracks = activeReplacementTracks[animator]
         if not tracks then
             tracks = {}
             activeReplacementTracks[animator] = tracks
-        end
-        for previousSourceId, previousTrack in pairs(tracks) do
-            if previousTrack and previousTrack ~= track then
-                pcall(function() previousTrack:Stop(0) end)
-            end
-            tracks[previousSourceId] = nil
         end
 
         -- Load the replacement before stopping the source so we can bind the
@@ -61165,7 +61178,7 @@ local function watchWeaponAnimator(animator, firstPerson)
         if not ok or not replacementTrack then return end
 
         allowedReplacementTracks[replacementTrack] = true
-        tracks[sourceId] = replacementTrack
+        tracks[sourceId] = { Track = replacementTrack, Slot = replacementSlot or "" }
         local stoppingSourceForReplacement = true
         track.Stopped:Connect(function()
             if not stoppingSourceForReplacement then
@@ -61174,7 +61187,8 @@ local function watchWeaponAnimator(animator, firstPerson)
         end)
         replacementTrack.Stopped:Connect(function()
             local currentTracks = activeReplacementTracks[animator]
-            if currentTracks and currentTracks[sourceId] == replacementTrack then
+            local currentRecord = currentTracks and currentTracks[sourceId]
+            if currentRecord and (currentRecord == replacementTrack or currentRecord.Track == replacementTrack) then
                 currentTracks[sourceId] = nil
             end
         end)
