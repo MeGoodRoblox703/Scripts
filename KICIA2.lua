@@ -59945,20 +59945,6 @@ local function saveSkinVisualOverrides()
                             end
                         end
                     end
-                    if type(entry.SoundReplacements) == "table" then
-                        clean.SoundReplacements = {}
-                        for _, pair in ipairs(entry.SoundReplacements) do
-                            if type(pair) == "table" and type(pair.OriginalId) == "string"
-                                and type(pair.ReplacementId) == "string" and pair.OriginalId ~= ""
-                                and pair.ReplacementId ~= "" then
-                                table.insert(clean.SoundReplacements, {
-                                    OriginalId = pair.OriginalId,
-                                    ReplacementId = pair.ReplacementId,
-                                    Enabled = pair.Enabled ~= false,
-                                })
-                            end
-                        end
-                    end
                     if type(entry.SoundEffects) == "table" then
                         clean.SoundEffects = {}
                         for _, effect in ipairs(entry.SoundEffects) do
@@ -60032,20 +60018,6 @@ local function loadSkinVisualOverrides()
                                     Slot = type(pair.Slot) == "string" and pair.Slot or "",
                                     OriginalId = pair.OriginalId,
                                     ReplacementId = pair.ReplacementId,
-                                })
-                            end
-                        end
-                    end
-                    if type(entry.SoundReplacements) == "table" then
-                        clean.SoundReplacements = {}
-                        for _, pair in ipairs(entry.SoundReplacements) do
-                            if type(pair) == "table" and type(pair.OriginalId) == "string"
-                                and type(pair.ReplacementId) == "string" and pair.OriginalId ~= ""
-                                and pair.ReplacementId ~= "" then
-                                table.insert(clean.SoundReplacements, {
-                                    OriginalId = pair.OriginalId,
-                                    ReplacementId = pair.ReplacementId,
-                                    Enabled = pair.Enabled ~= false,
                                 })
                             end
                         end
@@ -60523,48 +60495,6 @@ skinAnimationSoundAdd:OnClick(function()
     addSkinAnimationSoundRow()
 end)
 
--- Per-skin SoundId replacement rules, analogous to the named animation slots.
-local skinSoundReplacementRows = {}
-local skinSoundReplacementHeading = skinEditSection:AddLabel({
-    Label = "SOUND REPLACER - replace original sound IDs for this weapon skin",
-    TextColor = Color3.fromRGB(105, 190, 255),
-})
-local function addSkinSoundReplacementRow(defaults)
-    defaults = type(defaults) == "table" and defaults or {}
-    local originalBox = skinEditSection:AddTextBox({
-        Label = "Original Sound ID",
-        Placeholder = "Original sound asset ID",
-    })
-    local replacementBox = skinEditSection:AddTextBox({
-        Label = "Replacement Sound ID",
-        Placeholder = "Replacement sound asset ID",
-    })
-    local enabledToggle = skinEditSection:AddToggle({
-        Label = "Enable This Sound Replacement",
-        Default = defaults.Enabled ~= false,
-    })
-    local row = { Original = originalBox, Replacement = replacementBox, Enabled = enabledToggle }
-    table.insert(skinSoundReplacementRows, row)
-    if defaults.OriginalId then pcall(function() originalBox:SetValue(defaults.OriginalId) end) end
-    if defaults.ReplacementId then pcall(function() replacementBox:SetValue(defaults.ReplacementId) end) end
-    row.Remove = skinEditSection:AddButton({ Label = "Remove This Sound Replacement" })
-    row.Remove:OnClick(function()
-        for index, existing in ipairs(skinSoundReplacementRows) do
-            if existing == row then table.remove(skinSoundReplacementRows, index) break end
-        end
-        pcall(function() originalBox:SetVisible(false) end)
-        pcall(function() replacementBox:SetVisible(false) end)
-        pcall(function() enabledToggle:SetVisible(false) end)
-        pcall(function() row.Remove:SetVisible(false) end)
-    end)
-    return row
-end
-local skinSoundReplacementAdd = skinEditSection:AddButton({
-    Label = "Add Sound Replacement",
-    Variant = "primary",
-})
-skinSoundReplacementAdd:OnClick(function() addSkinSoundReplacementRow() end)
-
 local skinEditApply = skinEditSection:AddButton({
     Label = "Apply Name / Icon",
     Variant = "primary",
@@ -60734,29 +60664,6 @@ local function applyCurrentSkinEdit()
     local rawAnimationSpeed = tostring(skinEditAnimationSpeed.Value or "1"):match("^%s*(.-)%s*$")
     local modelAnimations, seenOriginalAnimations, seenReplacementAnimations = {}, {}, {}
     local soundEffects = {}
-    local soundReplacements, seenOriginalSounds = {}, {}
-    for _, row in ipairs(skinSoundReplacementRows) do
-        local originalRaw = tostring(row.Original.Value or ""):match("^%s*(.-)%s*$")
-        local replacementRaw = tostring(row.Replacement.Value or ""):match("^%s*(.-)%s*$")
-        if originalRaw ~= "" or replacementRaw ~= "" then
-            local originalId = normalizeSkinImage(originalRaw)
-            local replacementId = normalizeSkinImage(replacementRaw)
-            if not originalId or not replacementId then
-                skinEditStatus:SetLabel("Sound replacement needs valid numeric original AND replacement sound asset IDs.")
-                return
-            end
-            if seenOriginalSounds[originalId] then
-                skinEditStatus:SetLabel("Each original Sound ID can only appear once for this skin.")
-                return
-            end
-            seenOriginalSounds[originalId] = true
-            table.insert(soundReplacements, {
-                OriginalId = originalId,
-                ReplacementId = replacementId,
-                Enabled = row.Enabled.Value ~= false,
-            })
-        end
-    end
     for _, row in ipairs(skinAnimationSoundRows) do
         local rawSoundId = tostring(row.SoundId.Value or ""):match("^%s*(.-)%s*$")
         if rawSoundId ~= "" then
@@ -60860,8 +60767,8 @@ local function applyCurrentSkinEdit()
         skinEditStatus:SetLabel("Animation speed must be between 0.1 and 5.")
         return
     end
-    if displayName == "" and image == nil and #extraImages == 0 and rawAnimationMode == "None" and #modelAnimations == 0 and #soundEffects == 0 and #soundReplacements == 0 then
-        skinEditStatus:SetLabel("Enter a name/icon change, animation replacement, animation sound effect, or sound replacement. Use Reset to remove overrides.")
+    if displayName == "" and image == nil and #extraImages == 0 and rawAnimationMode == "None" and #modelAnimations == 0 and #soundEffects == 0 then
+        skinEditStatus:SetLabel("Enter a name/icon change, animation replacement, or animation sound effect. Use Reset to remove overrides.")
         return
     end
 
@@ -60894,21 +60801,14 @@ local function applyCurrentSkinEdit()
         -- A visible but emptied sound editor means remove its configured sounds.
         entry.SoundEffects = nil
     end
-    if #soundReplacements > 0 then
-        entry.SoundReplacements = soundReplacements
-    elseif #skinSoundReplacementRows > 0 then
-        -- A visible but emptied replacer editor clears this skin's mappings.
-        entry.SoundReplacements = nil
-    end
-    -- Keep the override entry when it contains sound cues or replacements.
+    -- Keep the override entry when it contains sound cues, even if the user
     -- did not change its name, icon, or animation replacement. Previously this
     -- cleanup condition deleted sound-only entries immediately after Save.
     local hasSoundEffects = type(entry.SoundEffects) == "table" and #entry.SoundEffects > 0
-    local hasSoundReplacements = type(entry.SoundReplacements) == "table" and #entry.SoundReplacements > 0
     if entry.Name == nil and entry.Image == nil and entry.AnimationMode == "None"
         and #extraImages == 0 and #modelAnimations == 0
         and entry.OriginalImage == nil and entry.OriginalImage2 == nil
-        and not hasSoundEffects and not hasSoundReplacements then
+        and not hasSoundEffects then
         skinVisualOverrides[weaponName][originalName] = nil
     else
         skinVisualOverrides[weaponName][originalName] = entry
@@ -60923,7 +60823,7 @@ local function applyCurrentSkinEdit()
     local saved, saveError = saveSkinVisualOverrides()
     queueRivalsSkinVisualScan()
     if saved then
-        skinEditStatus:SetLabel("Applied and saved locally: " .. weaponName .. " / " .. originalName .. " (" .. #modelAnimations .. " animation slots, " .. #soundReplacements .. " sound replacements).")
+        skinEditStatus:SetLabel("Applied and saved locally: " .. weaponName .. " / " .. originalName .. " (" .. #modelAnimations .. " named animation slots filled).")
     else
         skinEditStatus:SetLabel("Applied for this session, but could not save: " .. tostring(saveError))
     end
@@ -61439,91 +61339,6 @@ local function getWeaponAnimationReplacement(weaponName, animationId)
     return found and uniqueReplacement or nil, found and uniqueSlot or nil
 end
 
--- Resolve a replacement against the skin name embedded in the active
--- workspace.ViewModels.FirstPerson model. Different skins may safely reuse
--- the same source SoundId with different replacement IDs.
-local function getActiveSkinSoundReplacement(soundId)
-    local normalized = normalizeModelAnimationId(soundId)
-    if not normalized then return nil end
-    local viewModel = getCurrentFirstPersonViewModel()
-    if not viewModel then return nil end
-    local modelName = normalizeWeaponModelName(viewModel.Name)
-    if modelName == "" then return nil end
-
-    local bestEntry, bestLength = nil, 0
-    for _, weaponSkins in pairs(skinVisualOverrides) do
-        if type(weaponSkins) == "table" then
-            for skinKey, entry in pairs(weaponSkins) do
-                if type(entry) == "table" and type(entry.SoundReplacements) == "table" then
-                    local keyToken = normalizeWeaponModelName(skinKey)
-                    local displayName = type(entry.Name) == "string" and entry.Name ~= "" and entry.Name or skinKey
-                    local displayToken = normalizeWeaponModelName(displayName)
-                    local matchedLength = 0
-                    if keyToken ~= "" and modelName:find(keyToken, 1, true) then
-                        matchedLength = #keyToken
-                    end
-                    if displayToken ~= "" and modelName:find(displayToken, 1, true) then
-                        matchedLength = math.max(matchedLength, #displayToken)
-                    end
-                    if matchedLength > bestLength then
-                        bestEntry, bestLength = entry, matchedLength
-                    elseif matchedLength > 0 and matchedLength == bestLength and bestEntry ~= entry then
-                        -- Ambiguous model-name match: never guess which skin wins.
-                        bestEntry = false
-                    end
-                end
-            end
-        end
-    end
-    if type(bestEntry) ~= "table" then return nil end
-
-    local match
-    for _, pair in ipairs(bestEntry.SoundReplacements) do
-        if type(pair) == "table" and pair.Enabled ~= false
-            and normalizeModelAnimationId(pair.OriginalId) == normalized then
-            local replacement = normalizeModelAnimationId(pair.ReplacementId)
-            if replacement then
-                if match and match ~= replacement then return nil end
-                match = replacement
-            end
-        end
-    end
-    return match
-end
-
-local watchedSoundInstances = setmetatable({}, { __mode = "k" })
-local function watchSoundForReplacement(sound)
-    if not sound or not sound:IsA("Sound") or watchedSoundInstances[sound] then return end
-    watchedSoundInstances[sound] = true
-    local changing = false
-    local function applyReplacement()
-        if changing or not sound.Parent then return end
-        local replacement = getActiveSkinSoundReplacement(sound.SoundId)
-        if not replacement or replacement == sound.SoundId then return end
-        changing = true
-        local wasPlaying = false
-        pcall(function() wasPlaying = sound.IsPlaying end)
-        if wasPlaying then pcall(function() sound:Stop() end) end
-        local ok = pcall(function() sound.SoundId = replacement end)
-        if ok and wasPlaying then pcall(function() sound:Play() end) end
-        changing = false
-    end
-    sound:GetPropertyChangedSignal("SoundId"):Connect(applyReplacement)
-    -- Retry at playback time too, in case the sound was created before the
-    -- FirstPerson viewmodel finished loading.
-    sound.Played:Connect(applyReplacement)
-    applyReplacement()
-end
-
--- Monitor existing and newly-created sounds. The handler only changes a
--- SoundId when its active first-person skin has a matching enabled rule.
-for _, descendant in ipairs(game:GetDescendants()) do
-    if descendant:IsA("Sound") then watchSoundForReplacement(descendant) end
-end
-K.track(game.DescendantAdded:Connect(function(descendant)
-    if descendant:IsA("Sound") then task.defer(watchSoundForReplacement, descendant) end
-end))
-
 local replacementAnimationCache = {}
 local allowedReplacementTracks = setmetatable({}, { __mode = "k" })
 local watchedWeaponAnimators = setmetatable({}, { __mode = "k" })
@@ -61634,12 +61449,15 @@ local function cleanupWeaponWorkspaceSounds(soundKey)
             or (not isExactSoundKey and (activeKey == key or activeKey:sub(1, #weaponPrefix) == weaponPrefix))
         if shouldClean then
             for sound in pairs(sounds) do
-                if sound then
+                if sound and sound:GetAttribute("AnimationSoundProtectedShootStart") ~= true then
                     pcall(function() sound:Stop() end)
                     pcall(function() sound:Destroy() end)
+                    sounds[sound] = nil
                 end
             end
-            activeWeaponSounds[activeKey] = nil
+            if next(sounds) == nil then
+                activeWeaponSounds[activeKey] = nil
+            end
         end
     end
 
@@ -61660,7 +61478,7 @@ local function cleanupWeaponWorkspaceSounds(soundKey)
                         and attributeKey == key
                         or (not isExactSoundKey and type(attributeKey) == "string"
                             and (attributeKey == key or attributeKey:sub(1, #weaponPrefix) == weaponPrefix))
-                    if matches then
+                    if matches and instance:GetAttribute("AnimationSoundProtectedShootStart") ~= true then
                         pcall(function() instance:Stop() end)
                         pcall(function() instance:Destroy() end)
                     end
@@ -61708,6 +61526,7 @@ local function playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplay
     local generation = weaponSoundGeneration[weaponKey] or 0
     local animationStopped = false
     local trackSounds = {}
+    local isShootSlot = string.lower(tostring(slotName or "")) == "shoot"
 
     local function cancelAnimationSounds()
         if animationStopped then return end
@@ -61729,22 +61548,26 @@ local function playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplay
 
     local debris = game:GetService("Debris")
     for _, effect in ipairs(effects) do
-        if animationStopped or (animationTrack and not animationTrack.IsPlaying)
-            or (weaponSoundGeneration[weaponKey] or 0) ~= generation then
+        local delaySeconds = math.max(0, tonumber(effect.Time) or 0)
+        local protectedShootStart = isShootSlot and delaySeconds == 0
+
+        if not protectedShootStart and (animationStopped or (animationTrack and not animationTrack.IsPlaying)
+            or (weaponSoundGeneration[weaponKey] or 0) ~= generation) then
             cancelAnimationSounds()
             break
         end
 
         local soundId = normalizeModelAnimationId(effect.SoundId)
         if soundId then
-            local delaySeconds = math.max(0, tonumber(effect.Time) or 0)
-            task.delay(delaySeconds, function()
-                -- Do not even create the Sound instance until its cue is due.
+            local function playCue()
+                -- A Shoot cue at exactly 0 seconds is detached from the
+                -- replacement track: the animation swap remover may stop the
+                -- source/replacement track immediately after this point.
                 -- This keeps long/delayed cue lists from accumulating instances
                 -- during equip, and cancels later cues after stop/unequip.
-                if animationStopped
+                if not protectedShootStart and (animationStopped
                     or (animationTrack and not animationTrack.IsPlaying)
-                    or (weaponSoundGeneration[weaponKey] or 0) ~= generation then
+                    or (weaponSoundGeneration[weaponKey] or 0) ~= generation) then
                     return
                 end
 
@@ -61763,6 +61586,9 @@ local function playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplay
                 sound:SetAttribute("AnimationSoundSkin", tostring(skinName))
                 sound:SetAttribute("AnimationSoundSkinName", soundSkinName)
                 sound:SetAttribute("AnimationSoundKey", weaponKey)
+                if protectedShootStart then
+                    sound:SetAttribute("AnimationSoundProtectedShootStart", true)
+                end
                 sound.SoundId = soundId
                 sound.Volume = 1
                 sound.PlaybackSpeed = math.clamp(tonumber(effect.Speed) or 1, 0.05, 5)
@@ -61774,14 +61600,18 @@ local function playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplay
 
                 activeWeaponSounds[weaponKey] = activeWeaponSounds[weaponKey] or {}
                 activeWeaponSounds[weaponKey][sound] = true
-                trackSounds[sound] = true
+                if not protectedShootStart then
+                    trackSounds[sound] = true
+                end
                 sound.Parent = workspace
 
                 task.spawn(function()
                     while sound.Parent do
                         if not soundSkinMatchesViewModel(sound) then
                             pcall(function() sound:Stop() end)
-                            pcall(function() sound:Destroy() end)
+                            if sound:GetAttribute("AnimationSoundProtectedShootStart") ~= true then
+                                pcall(function() sound:Destroy() end)
+                            end
                             trackSounds[sound] = nil
                             local tracked = activeWeaponSounds[weaponKey]
                             if tracked then
@@ -61799,7 +61629,15 @@ local function playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplay
                 local endedConnection
                 endedConnection = sound.Ended:Connect(function()
                     if endedConnection then endedConnection:Disconnect() end
-                    destroyTrackedSound(weaponKey, sound)
+                    if sound:GetAttribute("AnimationSoundProtectedShootStart") ~= true then
+                        destroyTrackedSound(weaponKey, sound)
+                    else
+                        local tracked = activeWeaponSounds[weaponKey]
+                        if tracked then
+                            tracked[sound] = nil
+                            if next(tracked) == nil then activeWeaponSounds[weaponKey] = nil end
+                        end
+                    end
                     trackSounds[sound] = nil
                 end)
 
@@ -61810,7 +61648,15 @@ local function playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplay
                     return
                 end
                 debris:AddItem(sound, 30)
-            end)
+            end
+
+            if protectedShootStart then
+                -- Fire synchronously at animation time 0; do not defer this
+                -- cue, since the swap remover can stop the track next.
+                playCue()
+            else
+                task.delay(delaySeconds, playCue)
+            end
         end
     end
 end
