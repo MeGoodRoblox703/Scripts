@@ -615,6 +615,11 @@ task.spawn(function()
             for _, obj in ipairs(firstPerson:GetDescendants()) do
                 if obj:IsA("Model") and obj:FindFirstChild("AnimationController", true) then
                     print("Found inner model:", obj:GetFullName())
+                    local animator = obj.AnimationController.Animator
+
+                    for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+                        print("Animation ID:", track.Animation.AnimationId)
+                    end
                 end
             end
         end
