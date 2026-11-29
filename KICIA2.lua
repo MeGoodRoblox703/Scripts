@@ -62041,6 +62041,125 @@ local function getWeaponNameForAnimator(animator, firstPerson)
     return nil, nil, nil, nil
 end
 
+-- Automatically suppress ONLY the sprinting spring while a first-person
+-- weapon model uses a skin that has at least one configured animation
+-- replacement. Other weapon springs (recoil, bobbing, tilt, landing, etc.)
+-- are deliberately left untouched.
+local automaticAnimationMotionOverride = false
+local automaticSprintSpringOriginalValues = setmetatable({}, { __mode = "k" })
+local automaticSprintSpringTargets = setmetatable({}, { __mode = "k" })
+
+local function modelHasConfiguredAnimationReplacement(viewModel)
+    if not viewModel or not viewModel:IsA("Model") then
+        return false
+    end
+
+    local modelName = normalizeWeaponModelName(viewModel.Name)
+    if modelName == "" then
+        return false
+    end
+
+    for _, weaponSkins in pairs(skinVisualOverrides) do
+        if type(weaponSkins) == "table" then
+            for skinKey, entry in pairs(weaponSkins) do
+                if type(entry) == "table" and type(entry.ModelAnimations) == "table"
+                    and #entry.ModelAnimations > 0 then
+                    local displayName = type(entry.Name) == "string" and entry.Name ~= ""
+                        and entry.Name or tostring(skinKey)
+                    local normalizedKey = normalizeWeaponModelName(skinKey)
+                    local normalizedDisplay = normalizeWeaponModelName(displayName)
+                    local skinNameMatches =
+                        (normalizedKey ~= "" and modelName:find(normalizedKey, 1, true) ~= nil)
+                        or (normalizedDisplay ~= "" and modelName:find(normalizedDisplay, 1, true) ~= nil)
+
+                    if skinNameMatches then
+                        for _, animationPair in ipairs(entry.ModelAnimations) do
+                            if type(animationPair) == "table"
+                                and normalizeModelAnimationId(animationPair.OriginalId)
+                                and normalizeModelAnimationId(animationPair.ReplacementId) then
+                                return true
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return false
+end
+
+local function restoreAutomaticSprintSpringTargets()
+    for springObject in pairs(automaticSprintSpringTargets) do
+        if springObject and springObject.Parent then
+            local originalValue = automaticSprintSpringOriginalValues[springObject]
+            if originalValue ~= nil then
+                pcall(function()
+                    springObject.Value = originalValue
+                end)
+            end
+        end
+        automaticSprintSpringTargets[springObject] = nil
+        automaticSprintSpringOriginalValues[springObject] = nil
+    end
+end
+
+local function updateAutomaticAnimationMotionOverride()
+    local currentViewModel = getCurrentFirstPersonViewModel()
+    local shouldOverride = modelHasConfiguredAnimationReplacement(currentViewModel)
+
+    if not shouldOverride then
+        if automaticAnimationMotionOverride then
+            restoreAutomaticSprintSpringTargets()
+        end
+        automaticAnimationMotionOverride = false
+        return
+    end
+
+    automaticAnimationMotionOverride = true
+    if not currentViewModel then return end
+
+    -- RIVALS stores this as a spring Value under the live item ViewModel.
+    -- Search descendants because the exact nesting differs between builds.
+    local sprintSpring = currentViewModel:FindFirstChild("_sprinting_spring", true)
+    if sprintSpring and sprintSpring:IsA("ValueBase") then
+        if automaticSprintSpringOriginalValues[sprintSpring] == nil then
+            automaticSprintSpringOriginalValues[sprintSpring] = sprintSpring.Value
+        end
+        automaticSprintSpringTargets[sprintSpring] = true
+        -- Reassert zero while the affected skin is equipped, since the game
+        -- may update the spring every frame. No other spring is modified.
+        pcall(function()
+            sprintSpring.Value = 0
+        end)
+    end
+
+    -- If the model was rebuilt while the affected skin remains equipped,
+    -- discard old spring references and restore any surviving old instance.
+    for springObject in pairs(automaticSprintSpringTargets) do
+        if not springObject or not springObject.Parent
+            or not springObject:IsDescendantOf(currentViewModel) then
+            if springObject and springObject.Parent then
+                local originalValue = automaticSprintSpringOriginalValues[springObject]
+                if originalValue ~= nil then
+                    pcall(function() springObject.Value = originalValue end)
+                end
+            end
+            automaticSprintSpringTargets[springObject] = nil
+            automaticSprintSpringOriginalValues[springObject] = nil
+        end
+    end
+end
+
+-- Viewmodels are recreated during equips, so watch the live FirstPerson
+-- model continuously and update only when the matching state changes.
+task.spawn(function()
+    while true do
+        pcall(updateAutomaticAnimationMotionOverride)
+        task.wait(0.12)
+    end
+end)
+
 local function getWeaponAnimationReplacement(weaponName, animationId)
     local normalized = normalizeModelAnimationId(animationId)
     if not normalized then return nil end
@@ -62115,11 +62234,6 @@ local function stopAnimatorReplacementTracks(animator, slotsToStop)
         local slot = type(record) == "table" and record.Slot or ""
         if not slotsToStop or slotsToStop[slot] then
             if replacementTrack then pcall(function() replacementTrack:Stop(0.05) end) end
-            -- Sprint's source track is kept alive at zero weight so its natural
-            -- Stopped event can tell us when the game transitions to walking.
-            -- Clean that hidden source up whenever its replacement is cancelled.
-            local sourceTrack = type(record) == "table" and record.SourceTrack or nil
-            if sourceTrack then pcall(function() sourceTrack:Stop(0.05) end) end
             tracks[sourceId] = nil
         end
     end
@@ -62641,11 +62755,7 @@ local function watchWeaponAnimator(animator, firstPerson)
         tracks[sourceId] = {
             Track = replacementTrack,
             Slot = replacementSlot or "",
-            BaseSpeed = replacementSlot == "Sprint" and baseSpeed or nil,
-            -- Keep the native sprint track alive but invisible. Its natural
-            -- Stopped event is the reliable signal that sprint has ended;
-            -- MoveDirection alone cannot distinguish sprinting from walking.
-            SourceTrack = replacementSlot == "Sprint" and track or nil
+            BaseSpeed = replacementSlot == "Sprint" and baseSpeed or nil
         }
         -- If the original/source track ends naturally, stop its replacement.
         -- Disconnect this listener BEFORE intentionally stopping the source
@@ -62684,20 +62794,13 @@ local function watchWeaponAnimator(animator, firstPerson)
         replacementTrack:Play(0.1, 1, speed)
         playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplayName, soundViewModel, replacementSlot or "", replacementTrack)
 
-        if replacementSlot == "Sprint" then
-            -- Do NOT stop the native sprint track here. Keep it playing at
-            -- zero weight so the game can stop it naturally when sprint ends.
-            -- The Stopped listener above then fades out the replacement.
-            pcall(function() track:AdjustWeight(0, 0.05) end)
-        else
-            -- For one-shot/action replacements, stop only the exact source
-            -- track being replaced and disconnect its lifecycle listener first.
-            if sourceStoppedConnection then
-                sourceStoppedConnection:Disconnect()
-                sourceStoppedConnection = nil
-            end
-            track:Stop(0.05)
+        -- Stop only the exact source track being replaced. Suppress the
+        -- source-stopped cleanup for this intentional replacement stop.
+        if sourceStoppedConnection then
+            sourceStoppedConnection:Disconnect()
+            sourceStoppedConnection = nil
         end
+        track:Stop(0.05)
     end)
 end
 
@@ -62710,8 +62813,6 @@ task.spawn(function()
                     local sprintTrack = record.Track
                     if not moving then
                         if sprintTrack then pcall(function() sprintTrack:Stop(0.05) end) end
-                        local sourceTrack = record.SourceTrack
-                        if sourceTrack then pcall(function() sourceTrack:Stop(0.05) end) end
                         tracks[sourceId] = nil
                     elseif sprintTrack and record.BaseSpeed then
                         -- Dynamically restore normal speed on landing, or use
