@@ -61347,27 +61347,60 @@ end
 local function playWeaponAnimationSoundEffects(weaponName, slotName, animationTrack)
     local effects = getWeaponAnimationSoundEffects(weaponName, slotName)
     if #effects == 0 then return end
-    local soundService = game:GetService("SoundService")
+
     local debris = game:GetService("Debris")
     for _, effect in ipairs(effects) do
-        local delaySeconds = math.max(0, tonumber(effect.Time) or 0)
-        task.delay(delaySeconds, function()
-            local isPlaying = false
-            pcall(function() isPlaying = animationTrack.IsPlaying end)
-            if not isPlaying then return end
+        local soundId = normalizeModelAnimationId(effect.SoundId)
+        if soundId then
+            -- Create a distinct Sound instance for every cue and parent it
+            -- directly to Workspace as requested.
             local sound = Instance.new("Sound")
-            sound.SoundId = normalizeModelAnimationId(effect.SoundId) or tostring(effect.SoundId)
+            sound.Name = "AnimationSoundEffect"
+            sound.SoundId = soundId
             sound.Volume = 1
-            -- PlaybackSpeed controls playback rate; PitchShiftSoundEffect
-            -- adjusts pitch independently without changing the chosen speed.
             sound.PlaybackSpeed = math.clamp(tonumber(effect.Speed) or 1, 0.05, 5)
+            sound.RollOffMode = Enum.RollOffMode.InverseTapered
+            sound.Parent = workspace
+
             local pitchShift = Instance.new("PitchShiftSoundEffect")
             pitchShift.Octave = math.clamp(tonumber(effect.Pitch) or 1, 0.5, 2)
             pitchShift.Parent = sound
-            sound.Parent = soundService
-            sound:Play()
-            debris:AddItem(sound, 15)
-        end)
+
+            local delaySeconds = math.max(0, tonumber(effect.Time) or 0)
+            task.delay(delaySeconds, function()
+                if not sound.Parent then return end
+                local isPlaying = false
+                pcall(function()
+                    isPlaying = animationTrack.IsPlaying
+                end)
+                if not isPlaying then
+                    sound:Destroy()
+                    return
+                end
+
+                -- Play the Workspace instance itself. Play() is called only
+                -- after parenting and assigning the SoundId.
+                local ok = pcall(function()
+                    sound:Play()
+                end)
+                if not ok then
+                    sound:Destroy()
+                    return
+                end
+
+                -- Destroy when finished, with a timeout fallback for failed or
+                -- inaccessible audio assets that never raise Ended.
+                local endedConnection
+                endedConnection = sound.Ended:Connect(function()
+                    if endedConnection then
+                        endedConnection:Disconnect()
+                        endedConnection = nil
+                    end
+                    if sound.Parent then sound:Destroy() end
+                end)
+                debris:AddItem(sound, 30)
+            end)
+        end
     end
 end
 
