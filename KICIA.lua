@@ -630,7 +630,6 @@ task.spawn(function()
         task.wait(0.1)
     end
 end)
-print("Main script continues.")
 
 --  Environment Kicia's modules expect: the module table and the aliases its
 --  loader set up before them (v102 = rawget, v103 = rawset, v107 = pcall).
