@@ -61560,8 +61560,10 @@ end
 local function watchWeaponAnimator(animator, firstPerson)
     if watchedWeaponAnimators[animator] then return end
     watchedWeaponAnimators[animator] = true
-    -- Cache the weapon identity while the animator is still inside its model;
-    -- once unequipped, its ancestry may already be gone when the event fires.
+
+    -- Cache the weapon identity for sound cleanup. Sound cleanup is kept
+    -- separate from animation-track management so ancestry changes during
+    -- normal viewmodel transitions cannot interrupt replacement animations.
     local trackedWeaponName, trackedWeaponModel = getWeaponModelForAnimator(animator, firstPerson)
 
     local function weaponIsStillEquipped()
@@ -61572,30 +61574,24 @@ local function watchWeaponAnimator(animator, firstPerson)
         return ok and result
     end
 
-    local function handleWeaponUnequipped()
-        cleanupWeaponWorkspaceSounds(trackedWeaponName)
-        stopAnimatorReplacementTracks(animator)
-    end
-
-    -- The Animator itself can remain parented while the weapon model is moved
-    -- out of the active viewmodel. Watch the actual weapon model, not only the
-    -- Animator's Parent becoming nil.
     if trackedWeaponModel then
         trackedWeaponModel.AncestryChanged:Connect(function()
             task.defer(function()
                 if not weaponIsStillEquipped() then
-                    handleWeaponUnequipped()
+                    cleanupWeaponWorkspaceSounds(trackedWeaponName)
                 end
             end)
         end)
     end
 
-    animator.AncestryChanged:Connect(function()
-        task.defer(function()
-            if not weaponIsStillEquipped() then
-                handleWeaponUnequipped()
-            end
-        end)
+    -- Preserve the original animation lifecycle: only stop replacement
+    -- tracks when the Animator itself is actually removed, not whenever its
+    -- containing model changes ancestry.
+    animator.AncestryChanged:Connect(function(_, parent)
+        if parent == nil then
+            cleanupWeaponWorkspaceSounds(trackedWeaponName)
+            stopAnimatorReplacementTracks(animator)
+        end
     end)
 
     animator.AnimationPlayed:Connect(function(track)
