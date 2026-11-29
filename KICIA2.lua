@@ -60795,8 +60795,14 @@ local function applyCurrentSkinEdit()
         -- A visible but emptied sound editor means remove its configured sounds.
         entry.SoundEffects = nil
     end
+    -- Keep the override entry when it contains sound cues, even if the user
+    -- did not change its name, icon, or animation replacement. Previously this
+    -- cleanup condition deleted sound-only entries immediately after Save.
+    local hasSoundEffects = type(entry.SoundEffects) == "table" and #entry.SoundEffects > 0
     if entry.Name == nil and entry.Image == nil and entry.AnimationMode == "None"
-        and #extraImages == 0 and #modelAnimations == 0 and entry.OriginalImage == nil and entry.OriginalImage2 == nil then
+        and #extraImages == 0 and #modelAnimations == 0
+        and entry.OriginalImage == nil and entry.OriginalImage2 == nil
+        and not hasSoundEffects then
         skinVisualOverrides[weaponName][originalName] = nil
     else
         skinVisualOverrides[weaponName][originalName] = entry
