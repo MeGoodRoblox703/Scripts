@@ -61221,16 +61221,28 @@ local function getWeaponNameForAnimator(animator, firstPerson)
         if current:IsA("Model") then
             local modelName = normalizeWeaponModelName(current.Name)
             if modelName ~= "" then
-                for weaponName in pairs(skinVisualOverrides) do
+                for weaponName, weaponSkins in pairs(skinVisualOverrides) do
                     if normalizeWeaponModelName(weaponName) == modelName then
-                        return weaponName
+                        return weaponName, nil, current
+                    end
+
+                    -- Skin viewmodels commonly include both the weapon and
+                    -- cosmetic name. Only accept a skin when its full normalized
+                    -- name is actually present in the live model name.
+                    if type(weaponSkins) == "table" then
+                        for skinName in pairs(weaponSkins) do
+                            local normalizedSkin = normalizeWeaponModelName(skinName)
+                            if normalizedSkin ~= "" and modelName:find(normalizedSkin, 1, true) then
+                                return weaponName, skinName, current
+                            end
+                        end
                     end
                 end
             end
         end
         current = current.Parent
     end
-    return nil
+    return nil, nil, nil
 end
 
 local function getWeaponAnimationReplacement(weaponName, animationId)
@@ -61338,23 +61350,20 @@ local function destroyTrackedSound(weaponName, sound)
     end
 end
 
-local function getWeaponAnimationSoundEffects(weaponName, wantedSlot)
+local function getWeaponAnimationSoundEffects(weaponName, skinName, wantedSlot)
     local found = {}
     local weaponSkins = weaponName and skinVisualOverrides[weaponName]
-    if type(weaponSkins) ~= "table" then return found end
+    local entry = type(weaponSkins) == "table" and weaponSkins[skinName] or nil
+    if type(entry) ~= "table" or type(entry.SoundEffects) ~= "table" then
+        return found
+    end
 
-    -- Only return cues explicitly assigned to this exact animation slot.
-    -- Falling back to every cue on a weapon (or every weapon) made Equip
-    -- trigger unrelated sounds and could queue a long chain of delayed cues.
+    -- Sounds belong only to the exact skin represented by the live viewmodel.
     local wanted = string.lower(tostring(wantedSlot or ""))
-    for _, entry in pairs(weaponSkins) do
-        if type(entry) == "table" and type(entry.SoundEffects) == "table" then
-            for _, effect in ipairs(entry.SoundEffects) do
-                if type(effect) == "table" and type(effect.SoundId) == "string"
-                    and string.lower(tostring(effect.Slot or "")) == wanted then
-                    table.insert(found, effect)
-                end
-            end
+    for _, effect in ipairs(entry.SoundEffects) do
+        if type(effect) == "table" and type(effect.SoundId) == "string"
+            and string.lower(tostring(effect.Slot or "")) == wanted then
+            table.insert(found, effect)
         end
     end
     return found
@@ -61367,18 +61376,31 @@ local function cleanupWeaponWorkspaceSounds(weaponName)
     local sounds = activeWeaponSounds[key]
     if sounds then
         for sound in pairs(sounds) do
-            if sound and sound.Parent then
+            if sound then
                 pcall(function() sound:Stop() end)
-                sound:Destroy()
+                pcall(function() sound:Destroy() end)
             end
         end
         activeWeaponSounds[key] = nil
     end
+
+    -- Also catch an instance that was parented before it could be registered
+    -- or whose local tracking table was already cleared.
+    for _, instance in ipairs(workspace:GetDescendants()) do
+        if instance:IsA("Sound") and instance:GetAttribute("AnimationSoundKey") == key then
+            pcall(function() instance:Stop() end)
+            pcall(function() instance:Destroy() end)
+        end
+    end
 end
 
-local function playWeaponAnimationSoundEffects(weaponName, slotName, animationTrack)
-    local weaponKey = tostring(weaponName or "")
-    local soundName = tostring(slotName or "")
+local function playWeaponAnimationSoundEffects(weaponName, skinName, slotName, animationTrack)
+    -- A missing skin match means this viewmodel is not the configured skin.
+    -- Never create a sound for it.
+    if type(skinName) ~= "string" or skinName == "" then return end
+
+    local weaponKey = tostring(weaponName or "") .. "|" .. tostring(skinName)
+    local soundName = tostring(skinName) .. "_" .. tostring(slotName or "")
     local generation = weaponSoundGeneration[weaponKey] or 0
     local animationStopped = false
     local trackSounds = {}
@@ -61398,7 +61420,7 @@ local function playWeaponAnimationSoundEffects(weaponName, slotName, animationTr
     end
     if animationStopped then return end
 
-    local effects = getWeaponAnimationSoundEffects(weaponName, slotName)
+    local effects = getWeaponAnimationSoundEffects(weaponName, skinName, slotName)
     if #effects == 0 then return end
 
     local debris = game:GetService("Debris")
@@ -61424,7 +61446,9 @@ local function playWeaponAnimationSoundEffects(weaponName, slotName, animationTr
 
                 local sound = Instance.new("Sound")
                 sound.Name = soundName
-                sound:SetAttribute("AnimationSoundWeapon", weaponKey)
+                sound:SetAttribute("AnimationSoundWeapon", tostring(weaponName or ""))
+                sound:SetAttribute("AnimationSoundSkin", tostring(skinName))
+                sound:SetAttribute("AnimationSoundKey", weaponKey)
                 sound.SoundId = soundId
                 sound.Volume = 1
                 sound.PlaybackSpeed = math.clamp(tonumber(effect.Speed) or 1, 0.05, 5)
@@ -61535,15 +61559,30 @@ local function watchWeaponAnimator(animator, firstPerson)
     watchedWeaponAnimators[animator] = true
     -- Cache the weapon identity while the animator is still inside its model;
     -- once unequipped, its ancestry may already be gone when the event fires.
-    local trackedWeaponName = getWeaponNameForAnimator(animator, firstPerson)
+    local trackedWeaponName, trackedSkinName, trackedViewModel =
+        getWeaponNameForAnimator(animator, firstPerson)
+    local trackedSoundKey = trackedWeaponName and trackedSkinName
+        and (tostring(trackedWeaponName) .. "|" .. tostring(trackedSkinName)) or nil
+    local cleanedUp = false
 
-    animator.AncestryChanged:Connect(function(_, parent)
-        if parent == nil then
-            -- The weapon viewmodel/animator is being removed (unequipped).
-            -- Stop every sound created for this weapon, regardless of slot.
-            cleanupWeaponWorkspaceSounds(trackedWeaponName)
-            stopAnimatorReplacementTracks(animator)
+    local function onViewModelRemoved()
+        if cleanedUp then return end
+        cleanedUp = true
+        if trackedSoundKey then
+            cleanupWeaponWorkspaceSounds(trackedSoundKey)
         end
+        stopAnimatorReplacementTracks(animator)
+    end
+
+    -- Watch the viewmodel itself as well as the Animator. In some game builds
+    -- the Animator remains parented while its model is removed/reparented.
+    if trackedViewModel then
+        trackedViewModel.AncestryChanged:Connect(function(_, parent)
+            if parent == nil then onViewModelRemoved() end
+        end)
+    end
+    animator.AncestryChanged:Connect(function(_, parent)
+        if parent == nil then onViewModelRemoved() end
     end)
 
     animator.AnimationPlayed:Connect(function(track)
@@ -61555,7 +61594,7 @@ local function watchWeaponAnimator(animator, firstPerson)
 
         local sourceAnimation = track.Animation
         if not sourceAnimation then return end
-        local weaponName = getWeaponNameForAnimator(animator, firstPerson)
+        local weaponName, skinName = getWeaponNameForAnimator(animator, firstPerson)
         local replacementId, replacementSlot = getWeaponAnimationReplacement(weaponName, sourceAnimation.AnimationId)
         if not replacementId then return end
 
@@ -61678,7 +61717,7 @@ local function watchWeaponAnimator(animator, firstPerson)
         replacementTrack.Priority = replacementSlot == "Sprint" and Enum.AnimationPriority.Movement or priority
         replacementTrack.Looped = looped
         replacementTrack:Play(0.1, 1, speed)
-        playWeaponAnimationSoundEffects(weaponName, replacementSlot or "", replacementTrack)
+        playWeaponAnimationSoundEffects(weaponName, skinName, replacementSlot or "", replacementTrack)
 
         -- Stop only the exact source track being replaced. Suppress the
         -- source-stopped cleanup for this intentional replacement stop.
