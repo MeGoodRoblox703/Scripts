@@ -61005,12 +61005,24 @@ local function normalizeWeaponModelName(value)
     return tostring(value or ""):lower():gsub("[^%w]", "")
 end
 
-local function getFirstPersonRoot()
-    local viewModels = workspace:FindFirstChild("ViewModels")
-        or workspace:FindFirstChild("ViewModels", true)
-    if not viewModels then return nil end
-    if viewModels.Name == "FirstPerson" then return viewModels end
-    return viewModels:FindFirstChild("FirstPerson", true)
+local function getAnimationRoots()
+    -- Rivals parents its live first-person viewmodel to the active camera in
+    -- some builds; other builds expose a ViewModels/FirstPerson folder.
+    local roots, seen = {}, {}
+    local function add(root)
+        if root and not seen[root] then
+            seen[root] = true
+            roots[#roots + 1] = root
+        end
+    end
+    add(workspace.CurrentCamera)
+    local viewModels = workspace:FindFirstChild("ViewModels", true)
+    if viewModels then
+        local firstPerson = viewModels.Name == "FirstPerson"
+            and viewModels or viewModels:FindFirstChild("FirstPerson", true)
+        add(firstPerson or viewModels)
+    end
+    return roots
 end
 
 local function getWeaponNameForAnimator(animator, firstPerson)
@@ -61035,40 +61047,40 @@ local function getWeaponAnimationReplacement(weaponName, animationId)
     local normalized = normalizeModelAnimationId(animationId)
     if not normalized then return nil end
 
-    local function findInWeapon(weaponSkins)
-        if type(weaponSkins) ~= "table" then return nil end
+    local function collect(weaponSkins)
+        local foundId, ambiguous = nil, false
+        if type(weaponSkins) ~= "table" then return nil, false end
         for _, entry in pairs(weaponSkins) do
             if type(entry) == "table" and type(entry.ModelAnimations) == "table" then
                 for _, pair in ipairs(entry.ModelAnimations) do
                     local originalId = normalizeModelAnimationId(pair.OriginalId)
                     local replacementId = normalizeModelAnimationId(pair.ReplacementId)
                     if originalId == normalized and replacementId then
-                        return replacementId
+                        if foundId and foundId ~= replacementId then
+                            ambiguous = true
+                        else
+                            foundId = replacementId
+                        end
                     end
                 end
             end
         end
-        return nil
+        return ambiguous and nil or foundId, ambiguous
     end
 
-    -- Exact weapon mapping wins when the live model name can be identified.
     if weaponName then
-        local replacement = findInWeapon(skinVisualOverrides[weaponName])
+        local replacement, ambiguous = collect(skinVisualOverrides[weaponName])
+        if ambiguous then return nil end
         if replacement then return replacement end
     end
 
-    -- Fallback for games whose live viewmodel is named differently from the
-    -- catalog weapon key. Only use the fallback if every occurrence agrees.
-    local uniqueReplacement = nil
-    local found = false
+    local uniqueReplacement, found = nil, false
     for _, weaponSkins in pairs(skinVisualOverrides) do
-        local replacement = findInWeapon(weaponSkins)
+        local replacement, ambiguous = collect(weaponSkins)
+        if ambiguous then return nil end
         if replacement then
-            if found and replacement ~= uniqueReplacement then
-                return nil -- ambiguous source ID: leave it untouched
-            end
-            uniqueReplacement = replacement
-            found = true
+            if found and replacement ~= uniqueReplacement then return nil end
+            uniqueReplacement, found = replacement, true
         end
     end
     return found and uniqueReplacement or nil
@@ -61139,18 +61151,17 @@ end
 
 task.spawn(function()
     while true do
-        local firstPerson = getFirstPersonRoot()
-        if firstPerson then
-            if firstPerson:IsA("Animator") then
-                watchWeaponAnimator(firstPerson, firstPerson)
+        for _, root in ipairs(getAnimationRoots()) do
+            if root:IsA("Animator") then
+                watchWeaponAnimator(root, root)
             end
-            for _, object in ipairs(firstPerson:GetDescendants()) do
+            for _, object in ipairs(root:GetDescendants()) do
                 if object:IsA("Animator") then
-                    watchWeaponAnimator(object, firstPerson)
+                    watchWeaponAnimator(object, root)
                 end
             end
         end
-        task.wait(0.25)
+        task.wait(0.1)
     end
 end)
 
