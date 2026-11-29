@@ -62865,9 +62865,10 @@ local function watchWeaponAnimator(animator, firstPerson)
             -- Return to the configured idle after Equip, Shoot, or Sprint
             -- finishes, but only when no other action replacement is active.
             if replacementSlot == "Equip" or replacementSlot == "Shoot"
-                or replacementSlot == "Sprint" or replacementSlot == "Reload" then
-                -- Reload replacements also return to the configured idle
-                -- once their track finishes, provided no other action is active.
+                or replacementSlot == "Sprint" or replacementSlot == "Reload"
+                or replacementSlot == "Reload Empty" then
+                -- Both normal and empty reload replacements return to the
+                -- configured REPLACEMENT Idle animation when they finish.
                 task.defer(function()
                     playIdleReplacementIfClear(animator, weaponName, priority)
                 end)
