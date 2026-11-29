@@ -60739,180 +60739,92 @@ local function normalizeModelAnimationId(value)
     return digits and ("rbxassetid://" .. digits) or nil
 end
 
-local function getSkinModelAnimationReplacement(animationId, animationObject)
+local function getSkinModelAnimationReplacement(animationId)
     local normalized = normalizeModelAnimationId(animationId)
-    print("[Kicia][AnimDebug] Looking up animation ID:", tostring(animationId), "normalized:", tostring(normalized))
-    if not normalized then
-        warn("[Kicia][AnimDebug] Animation ID could not be normalized; skipping lookup.")
-        return nil
-    end
+    if not normalized then return nil end
 
     local Players = game:GetService("Players")
     local player = Players.LocalPlayer
     local playerGui = player and player:FindFirstChildOfClass("PlayerGui")
 
-    if not playerGui then
-        warn("[Kicia][AnimDebug] PlayerGui unavailable; cannot check equipped skin.")
-        return nil
-    end
+    if not playerGui then return nil end
 
-    -- Identify the skin in an equipped weapon/HUD slot. A custom icon is
-    -- optional: animation-only overrides must work too, so also recognize the
-    -- skin's saved original catalog images.
+    -- Find the modified icon currently displayed in an equipped
+    -- weapon/HUD slot. Ignore ordinary skin catalog entries.
     local function isEquippedWeaponImage(object, entry)
         if not object:IsA("ImageLabel")
             and not object:IsA("ImageButton") then
             return false
         end
 
-        local currentImage = tostring(object.Image or "")
-        local imageMatches = entry.Image ~= nil
-            and currentImage == tostring(entry.Image)
-
-        if not imageMatches then
-            local originalImages = {
-                tostring(entry.OriginalImage or ""),
-                tostring(entry.OriginalImage2 or ""),
-            }
-            for _, imageId in ipairs(originalImages) do
-                if imageId ~= "" and currentImage == imageId then
-                    imageMatches = true
-                    break
-                end
-            end
-            if not imageMatches and type(entry.AdditionalOriginalImages) == "table" then
-                imageMatches = table.find(entry.AdditionalOriginalImages, currentImage) ~= nil
-            end
+        if not entry.Image or object.Image ~= entry.Image then
+            return false
         end
 
-        if not imageMatches then return false end
+        local original = skinUiOriginals[object]
+
+        -- Confirms this image was changed by our skin replacement system.
+        if not original or original.AppliedImage ~= entry.Image then
+            return false
+        end
 
         local cursor = object
+
         for _ = 1, 7 do
             if not cursor then break end
+
             local name = string.lower(cursor.Name)
-            if name:find("equipped", 1, true)
-                or name:find("weapon", 1, true)
-                or name:find("hotbar", 1, true)
-                or name:find("slot", 1, true)
-                or name:find("hud", 1, true) then
+
+            if name:find("equipped")
+                or name:find("weapon")
+                or name:find("hotbar")
+                or name:find("slot")
+                or name:find("hud") then
                 return true
             end
+
             cursor = cursor.Parent
         end
+
         return false
     end
-
-    -- Resolve the weapon from the Animation object's ancestry and the currently
-    -- equipped character tools. This is more reliable than relying only on a
-    -- HUD icon, which may be absent or use a generic image for some weapons.
-    local function compactWeaponName(value)
-        return string.lower(tostring(value or "")):gsub("[^%w]", "")
-    end
-    local animationContextNames = {}
-    local function addContextName(value)
-        local compact = compactWeaponName(value)
-        if compact ~= "" then animationContextNames[compact] = true end
-    end
-    if typeof(animationObject) == "Instance" then
-        local cursor = animationObject
-        for _ = 1, 10 do
-            if not cursor then break end
-            addContextName(cursor.Name)
-            cursor = cursor.Parent
-        end
-    end
-    local character = player and player.Character
-    if character then
-        for _, child in ipairs(character:GetChildren()) do
-            if child:IsA("Tool") then addContextName(child.Name) end
-        end
-        -- Some viewmodels are parented below the camera rather than Character.
-        local camera = workspace.CurrentCamera
-        if camera then
-            for _, child in ipairs(camera:GetChildren()) do
-                local lowerName = string.lower(child.Name)
-                if lowerName:find("viewmodel", 1, true) or lowerName:find("weapon", 1, true) then
-                    addContextName(child.Name)
-                    for _, descendant in ipairs(child:GetDescendants()) do
-                        if descendant:IsA("Tool") or descendant.Name:lower():find("sniper", 1, true) then
-                            addContextName(descendant.Name)
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    local uniqueFallback, fallbackConflict = nil, false
 
     for weaponName, skins in pairs(skinVisualOverrides) do
         if type(skins) == "table" then
             for originalSkinName, entry in pairs(skins) do
                 if type(entry) == "table"
                     and type(entry.ModelAnimations) == "table"
-                    and #entry.ModelAnimations > 0 then
+                    and entry.Image then
 
                     local detected = false
-                    local matchedImageObject = nil
-                    local compactWeapon = compactWeaponName(weaponName)
-                    local weaponContextMatch = compactWeapon ~= "" and animationContextNames[compactWeapon] == true
-                    if not weaponContextMatch and compactWeapon ~= "" then
-                        -- Allow a weapon label to be a prefix/suffix of a model/tool name
-                        -- (for example, a model named "ViewModel_Sniper").
-                        for contextName in pairs(animationContextNames) do
-                            if #compactWeapon >= 4 and #contextName >= 4
-                                and (contextName:find(compactWeapon, 1, true)
-                                    or compactWeapon:find(contextName, 1, true)) then
-                                weaponContextMatch = true
-                                break
-                            end
-                        end
-                    end
-                    if weaponContextMatch then detected = true end
+
                     for _, object in ipairs(playerGui:GetDescendants()) do
                         if isEquippedWeaponImage(object, entry) then
                             detected = true
-                            matchedImageObject = object
                             break
                         end
                     end
-                    print("[Kicia][AnimDebug] Checking override:", tostring(weaponName), "/", tostring(originalSkinName),
-                        "equipped-icon-detected:", tostring(detected),
-                        "weapon-context-match:", tostring(weaponContextMatch),
-                        "icon-object:", matchedImageObject and matchedImageObject:GetFullName() or "none")
 
-                    for pairIndex, pair in ipairs(entry.ModelAnimations) do
-                        local originalId = normalizeModelAnimationId(pair.OriginalId)
-                        local replacementId = normalizeModelAnimationId(pair.ReplacementId)
-                        local sourceMatches = originalId ~= nil and originalId == normalized
-                        print("[Kicia][AnimDebug] Pair diagnostic:",
-                            "weapon:", tostring(weaponName),
-                            "skin:", tostring(originalSkinName),
-                            "pair-index:", tostring(pairIndex),
-                            "detected-raw:", tostring(animationId),
-                            "detected-normalized:", tostring(normalized),
-                            "source-raw:", tostring(pair.OriginalId),
-                            "source-normalized:", tostring(originalId),
-                            "replacement-raw:", tostring(pair.ReplacementId),
-                            "replacement-normalized:", tostring(replacementId),
-                            "source-match:", tostring(sourceMatches),
-                            "equipped-match:", tostring(detected),
-                            "weapon-context-match:", tostring(weaponContextMatch))
-                        if sourceMatches and replacementId then
-                            if detected then
-                                print("[Kicia] Equipped skin animation match: " .. weaponName .. " / " .. originalSkinName)
-                                print("[Kicia] Animation replaced: " .. originalId .. " -> " .. replacementId)
+                    if detected then
+                        for _, pair in ipairs(entry.ModelAnimations) do
+                            local originalId =
+                                normalizeModelAnimationId(pair.OriginalId)
+
+                            local replacementId =
+                                normalizeModelAnimationId(pair.ReplacementId)
+
+                            if originalId == normalized and replacementId then
+                                print(
+                                    "[Kicia] Detected modified skin icon: "
+                                    .. weaponName .. " / " .. originalSkinName
+                                )
+
+                                print(
+                                    "[Kicia] Animation replaced: "
+                                    .. originalId .. " -> " .. replacementId
+                                )
+
                                 return replacementId
-                            end
-
-                            -- Fallback for games whose equipped weapon HUD does not
-                            -- expose a recognizable skin icon. Only use this when
-                            -- the source animation maps to one unambiguous target.
-                            if uniqueFallback == nil then
-                                uniqueFallback = replacementId
-                            elseif uniqueFallback ~= replacementId then
-                                fallbackConflict = true
                             end
                         end
                     end
@@ -60921,27 +60833,17 @@ local function getSkinModelAnimationReplacement(animationId, animationObject)
         end
     end
 
-    if uniqueFallback and not fallbackConflict then
-        print("[Kicia][AnimDebug] No equipped icon matched, but exactly one replacement target exists for this source ID.")
-        print("[Kicia] Animation replaced by unique configured ID match: " .. normalized .. " -> " .. uniqueFallback)
-        return uniqueFallback
-    end
-    if fallbackConflict then
-        warn("[Kicia] Animation ID has multiple skin replacements; equip detection did not identify which skin is active: " .. normalized)
-    else
-        print("[Kicia][AnimDebug] No configured replacement matched this animation ID:", normalized)
-    end
     return nil
 end
 
--- Lightweight animation hook. Only inspect LoadAnimation calls. This version
--- changes the source Animation object's AnimationId directly for the duration
--- of LoadAnimation, then restores the source ID after the track is created.
--- No cloned Animation objects are created.
-local _skinAnimHookInstalled = getgenv().KiciaSkinModelAnimationHookInstalledV6 == true
+local _skinAnimHookInstalled = getgenv().KiciaSkinModelAnimationHookInstalled == true
 local _skinAnimOldNamecall
-if _skinAnimHookInstalled then
-    print("[Kicia][AnimScan] V6 hook flag is already set in this executor session; restart the executor/game before testing a changed hook build.")
+-- Keep replacement Animation instances alive because Roblox may resolve the
+-- animation asset asynchronously after LoadAnimation returns.
+local _skinAnimReplacementObjects = getgenv().KiciaSkinAnimReplacementObjects
+if type(_skinAnimReplacementObjects) ~= "table" then
+    _skinAnimReplacementObjects = {}
+    getgenv().KiciaSkinAnimReplacementObjects = _skinAnimReplacementObjects
 end
 
 if not _skinAnimHookInstalled then
@@ -60952,94 +60854,50 @@ if not _skinAnimHookInstalled then
         local hookOk = pcall(function()
             local wrapper = function(self, ...)
                 local method = getnamecall()
-                -- Fast path: do no inspection, allocation, or logging for the
-                -- thousands of unrelated namecalls made during normal play.
-                if method ~= "LoadAnimation" then
-                    return _skinAnimOldNamecall(self, ...)
-                end
-
-                print("[Kicia][AnimScan] LoadAnimation intercepted; receiver:",
-                    tostring(self), "argument-count:", tostring(select("#", ...)))
-                local args = table.pack(...)
-                local animationObject = args[1]
-                if typeof(animationObject) == "Instance" then
-                    local isAnimation = false
-                    pcall(function() isAnimation = animationObject:IsA("Animation") end)
-                    if isAnimation then
-                        local sourceId = ""
-                        pcall(function() sourceId = animationObject.AnimationId end)
-                        local replacementId = getSkinModelAnimationReplacement(sourceId, animationObject)
-                        print("[Kicia][AnimScan] LoadAnimation:", tostring(sourceId), "replacement:", tostring(replacementId))
-                        if replacementId and replacementId ~= normalizeModelAnimationId(sourceId) then
-                            -- Set the actual AnimationId on the detected object,
-                            -- call LoadAnimation while the replacement is active,
-                            -- then restore the original ID for future game logic.
-                            local setOk, setError = pcall(function()
-                                animationObject.AnimationId = replacementId
+                if method == "LoadAnimation" and typeof(self) == "Instance"
+                    and (self:IsA("Animator") or self:IsA("Humanoid") or self:IsA("AnimationController")) then
+                    local args = table.pack(...)
+                    local animationObject = args[1]
+                    if typeof(animationObject) == "Instance" and animationObject:IsA("Animation") then
+                        local sourceId = animationObject.AnimationId
+                        local normalizedSourceId = normalizeModelAnimationId(sourceId)
+                        local replacementId = getSkinModelAnimationReplacement(sourceId)
+                        if replacementId and replacementId ~= normalizedSourceId then
+                            local cloneOk, replacementAnimation = pcall(function()
+                                local clone = Instance.new("Animation")
+                                clone.Name = animationObject.Name .. "_KiciaReplacement"
+                                clone.AnimationId = replacementId
+                                clone.Parent = animationObject.Parent
+                                return clone
                             end)
-                            if setOk then
-                                print("[Kicia][AnimScan] Direct AnimationId swap:",
-                                    tostring(sourceId), "->", tostring(animationObject.AnimationId))
+                            if cloneOk and replacementAnimation then
+                                table.insert(_skinAnimReplacementObjects, replacementAnimation)
+                                args[1] = replacementAnimation
                                 local callOk, results = pcall(function()
                                     return table.pack(_skinAnimOldNamecall(self, table.unpack(args, 1, args.n)))
-                                end)
-                                pcall(function()
-                                    animationObject.AnimationId = sourceId
                                 end)
                                 if callOk then
                                     return table.unpack(results, 1, results.n)
                                 end
                                 warn("[Kicia] Replacement LoadAnimation failed: " .. tostring(results))
                             else
-                                warn("[Kicia] Could not set Animation.AnimationId: " .. tostring(setError))
+                                warn("[Kicia] Could not create replacement Animation: " .. tostring(replacementAnimation))
                             end
                         end
-                    else
-                        print("[Kicia][AnimScan] LoadAnimation argument is not an Animation instance:", tostring(animationObject.ClassName))
                     end
-                else
-                    print("[Kicia][AnimScan] LoadAnimation argument type:", typeof(animationObject))
                 end
                 return _skinAnimOldNamecall(self, ...)
             end
             _skinAnimOldNamecall = hookmeta(game, "__namecall", newclosure and newclosure(wrapper) or wrapper)
         end)
         if hookOk then
-            getgenv().KiciaSkinModelAnimationHookInstalledV6 = true
-            print("[Kicia][AnimScan] Direct AnimationId replacement hook installed (V6).")
+            getgenv().KiciaSkinModelAnimationHookInstalled = true
         else
             warn("[Kicia] Could not install local model animation replacement hook.")
         end
     else
         warn("[Kicia] Executor lacks hookmetamethod/getnamecallmethod; model animation replacement is saved but cannot run here.")
     end
-end
-
--- Event-only watcher: do not enumerate game:GetDescendants(). On large games,
--- creating a full descendant array and connecting signals to every Animation
--- can consume substantial memory and CPU. New Animation instances are observed
--- as they enter the DataModel.
-if not getgenv().KiciaAnimationInstanceWatcherV3 then
-    getgenv().KiciaAnimationInstanceWatcherV3 = true
-    local function watchAnimationInstance(obj)
-        if typeof(obj) ~= "Instance" then return end
-        local ok, isAnimation = pcall(function() return obj:IsA("Animation") end)
-        if not ok or not isAnimation then return end
-        local id = "unavailable"
-        pcall(function() id = obj.AnimationId end)
-        print("[Kicia][AnimScan] New Animation:", tostring(obj.Name), "id:", tostring(id))
-        pcall(function()
-            obj:GetPropertyChangedSignal("AnimationId"):Connect(function()
-                local changedId = "unavailable"
-                pcall(function() changedId = obj.AnimationId end)
-                print("[Kicia][AnimScan] AnimationId changed:", tostring(obj.Name), tostring(changedId))
-            end)
-        end)
-    end
-    pcall(function()
-        game.DescendantAdded:Connect(watchAnimationInstance)
-    end)
-    print("[Kicia][AnimScan] Event-only Animation watcher active.")
 end
 
 v134 = v123:AddTextBox({ Label = "Search Skins" })
@@ -68282,4 +68140,52 @@ print("[Kicia] please rejoin it broke lolz.")
 _ls.Enabled = false
 end
 end)
+end)
+
+-- Kicia diagnostic: scan the loaded client hierarchy for the requested Animation ID.
+task.spawn(function()
+    local TARGET_ID = "13269929260"
+    local BATCH_SIZE = 500
+
+    local function normalize(id)
+        return tostring(id):match("%d+") or ""
+    end
+
+    local descendants = game:GetDescendants()
+    local matches = 0
+    local scanned = 0
+
+    print("[AnimationScanner] Starting scan:", TARGET_ID)
+    print("[AnimationScanner] Total objects:", #descendants)
+
+    for i = 1, #descendants, BATCH_SIZE do
+        local stopIndex = math.min(i + BATCH_SIZE - 1, #descendants)
+
+        for j = i, stopIndex do
+            local obj = descendants[j]
+
+            if obj:IsA("Animation") then
+                local id = normalize(obj.AnimationId)
+
+                if id == TARGET_ID then
+                    matches += 1
+
+                    print("[AnimationScanner] MATCH #" .. matches)
+                    print("Name:", obj.Name)
+                    print("ID:", obj.AnimationId)
+                    print("Path:", obj:GetFullName())
+                    print("Parent:", obj.Parent and obj.Parent:GetFullName() or "nil")
+                end
+            end
+        end
+
+        scanned = stopIndex
+        print("[AnimationScanner] Progress:", scanned, "/", #descendants)
+
+        task.wait()
+    end
+
+    print("[AnimationScanner] Finished.")
+    print("[AnimationScanner] Objects scanned:", scanned)
+    print("[AnimationScanner] Matches:", matches)
 end)
