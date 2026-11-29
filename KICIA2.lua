@@ -60988,13 +60988,16 @@ task.spawn(function()
 end)
 
 
--- Local first-person animation replacement, scoped to the matching weapon.
--- Only animations on the matched weapon's own Animator are affected.
+-- Local first-person animation replacement.
+-- Match exact source animation IDs. Prefer a weapon-specific mapping when the
+-- viewmodel name matches; otherwise use only globally-unique source IDs so a
+-- shared/ambiguous ID can never make another weapon use the wrong replacement.
 
 local function normalizeModelAnimationId(value)
     value = tostring(value or "")
     local digits = value:match("rbxassetid://(%d+)")
-        or value:match("^(%d+)$")
+        or value:match("[?&]id=(%d+)")
+        or value:match("(%d+)")
     return digits and ("rbxassetid://" .. digits) or nil
 end
 
@@ -61004,11 +61007,12 @@ end
 
 local function getFirstPersonRoot()
     local viewModels = workspace:FindFirstChild("ViewModels")
-    return viewModels and viewModels:FindFirstChild("FirstPerson", true)
+        or workspace:FindFirstChild("ViewModels", true)
+    if not viewModels then return nil end
+    if viewModels.Name == "FirstPerson" then return viewModels end
+    return viewModels:FindFirstChild("FirstPerson", true)
 end
 
--- Find a weapon key by matching an ancestor Model name to the configured
--- weapon name. Exact normalized matches prevent one gun's table affecting another.
 local function getWeaponNameForAnimator(animator, firstPerson)
     local current = animator and animator.Parent
     while current and current ~= firstPerson do
@@ -61029,23 +61033,45 @@ end
 
 local function getWeaponAnimationReplacement(weaponName, animationId)
     local normalized = normalizeModelAnimationId(animationId)
-    local weaponSkins = weaponName and skinVisualOverrides[weaponName]
-    if not normalized or type(weaponSkins) ~= "table" then
-        return nil
-    end
+    if not normalized then return nil end
 
-    for _, entry in pairs(weaponSkins) do
-        if type(entry) == "table" and type(entry.ModelAnimations) == "table" then
-            for _, pair in ipairs(entry.ModelAnimations) do
-                local originalId = normalizeModelAnimationId(pair.OriginalId)
-                local replacementId = normalizeModelAnimationId(pair.ReplacementId)
-                if originalId == normalized and replacementId then
-                    return replacementId
+    local function findInWeapon(weaponSkins)
+        if type(weaponSkins) ~= "table" then return nil end
+        for _, entry in pairs(weaponSkins) do
+            if type(entry) == "table" and type(entry.ModelAnimations) == "table" then
+                for _, pair in ipairs(entry.ModelAnimations) do
+                    local originalId = normalizeModelAnimationId(pair.OriginalId)
+                    local replacementId = normalizeModelAnimationId(pair.ReplacementId)
+                    if originalId == normalized and replacementId then
+                        return replacementId
+                    end
                 end
             end
         end
+        return nil
     end
-    return nil
+
+    -- Exact weapon mapping wins when the live model name can be identified.
+    if weaponName then
+        local replacement = findInWeapon(skinVisualOverrides[weaponName])
+        if replacement then return replacement end
+    end
+
+    -- Fallback for games whose live viewmodel is named differently from the
+    -- catalog weapon key. Only use the fallback if every occurrence agrees.
+    local uniqueReplacement = nil
+    local found = false
+    for _, weaponSkins in pairs(skinVisualOverrides) do
+        local replacement = findInWeapon(weaponSkins)
+        if replacement then
+            if found and replacement ~= uniqueReplacement then
+                return nil -- ambiguous source ID: leave it untouched
+            end
+            uniqueReplacement = replacement
+            found = true
+        end
+    end
+    return found and uniqueReplacement or nil
 end
 
 local replacementAnimationCache = {}
@@ -61078,11 +61104,6 @@ local function watchWeaponAnimator(animator, firstPerson)
     watchedWeaponAnimators[animator] = true
 
     animator.AnimationPlayed:Connect(function(track)
-        local weaponName = getWeaponNameForAnimator(animator, firstPerson)
-        if not weaponName then return end
-
-        -- Replacement tracks are exclusive only with other replacement tracks
-        -- managed by this feature. Unrelated tracks are never stopped.
         if allowedReplacementTracks[track] then
             stopPreviousReplacement(animator, track)
             activeReplacementTracks[animator] = track
@@ -61090,23 +61111,24 @@ local function watchWeaponAnimator(animator, firstPerson)
         end
 
         local sourceAnimation = track.Animation
-        local replacementId = sourceAnimation
-            and getWeaponAnimationReplacement(weaponName, sourceAnimation.AnimationId)
-
-        -- Ignore animations that are not explicitly listed in this weapon's
-        -- ModelAnimations table. They must continue playing normally.
+        if not sourceAnimation then return end
+        local weaponName = getWeaponNameForAnimator(animator, firstPerson)
+        local replacementId = getWeaponAnimationReplacement(weaponName, sourceAnimation.AnimationId)
         if not replacementId then return end
 
         local priority = track.Priority
         local looped = track.Looped
         local speed = track.Speed
 
-        -- Only replace the matching source track and any previous replacement
-        -- track. Do not stop idle, movement, or other unrelated animations.
+        -- Stop only the exact source track being replaced. Unrelated tracks
+        -- (including idle, movement, and other weapon animations) are untouched.
         track:Stop(0.05)
         stopPreviousReplacement(animator, nil)
 
-        local replacementTrack = animator:LoadAnimation(getReplacementAnimation(replacementId))
+        local ok, replacementTrack = pcall(function()
+            return animator:LoadAnimation(getReplacementAnimation(replacementId))
+        end)
+        if not ok or not replacementTrack then return end
         allowedReplacementTracks[replacementTrack] = true
         replacementTrack.Priority = priority
         replacementTrack.Looped = looped
@@ -61119,6 +61141,9 @@ task.spawn(function()
     while true do
         local firstPerson = getFirstPersonRoot()
         if firstPerson then
+            if firstPerson:IsA("Animator") then
+                watchWeaponAnimator(firstPerson, firstPerson)
+            end
             for _, object in ipairs(firstPerson:GetDescendants()) do
                 if object:IsA("Animator") then
                     watchWeaponAnimator(object, firstPerson)
