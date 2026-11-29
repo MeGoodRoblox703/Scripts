@@ -60729,37 +60729,27 @@ task.spawn(function()
     if playerGui then startRivalsSkinVisualTracking() end
 end)
 
--- GLOBAL MODEL ANIMATION REPLACER
--- Works regardless of equipped skin or modified weapon icon.
+
+-- Local viewmodel-only animation replacement.
+-- Never intercept enemy, NPC, or character animation loads.
 
 local function normalizeModelAnimationId(value)
     value = tostring(value or "")
-    local digits = value:match("rbxassetid://(%d+)")
-        or value:match("^(%d+)$")
-
+    local digits = value:match("rbxassetid://(%d+)") or value:match("^(%d+)$")
     return digits and ("rbxassetid://" .. digits) or nil
 end
 
--- Search every saved weapon/skin entry.
--- No equipped-skin or icon detection is required.
 local function getSkinModelAnimationReplacement(animationId)
     local normalized = normalizeModelAnimationId(animationId)
-    if not normalized then
-        return nil
-    end
+    if not normalized then return nil end
 
-    for weaponName, skins in pairs(skinVisualOverrides) do
+    for _, skins in pairs(skinVisualOverrides) do
         if type(skins) == "table" then
-            for skinName, entry in pairs(skins) do
-                if type(entry) == "table"
-                    and type(entry.ModelAnimations) == "table" then
-
+            for _, entry in pairs(skins) do
+                if type(entry) == "table" and type(entry.ModelAnimations) == "table" then
                     for _, pair in ipairs(entry.ModelAnimations) do
-                        local originalId =
-                            normalizeModelAnimationId(pair.OriginalId)
-
-                        local replacementId =
-                            normalizeModelAnimationId(pair.ReplacementId)
+                        local originalId = normalizeModelAnimationId(pair.OriginalId)
+                        local replacementId = normalizeModelAnimationId(pair.ReplacementId)
 
                         if originalId == normalized and replacementId then
                             return replacementId
@@ -60773,120 +60763,96 @@ local function getSkinModelAnimationReplacement(animationId)
     return nil
 end
 
--- Keep replacement Animation objects alive.
-local _skinAnimReplacementObjects =
-    getgenv().KiciaSkinAnimReplacementObjects
+local Players = game:GetService("Players")
+local LocalPlayer = Players.LocalPlayer
 
-if type(_skinAnimReplacementObjects) ~= "table" then
-    _skinAnimReplacementObjects = {}
-    getgenv().KiciaSkinAnimReplacementObjects =
-        _skinAnimReplacementObjects
+local replacementObjects = getgenv().KiciaSkinAnimReplacementObjects
+if type(replacementObjects) ~= "table" then
+    replacementObjects = {}
+    getgenv().KiciaSkinAnimReplacementObjects = replacementObjects
 end
 
-local hookmeta = K.fn("hookmetamethod")
-local getnamecall = K.fn("getnamecallmethod")
-local newclosure = K.fn("newcclosure")
+-- Use a new hook flag so an old, incorrectly installed hook is not mistaken
+-- for this corrected version.
+if not getgenv().KiciaLocalViewmodelAnimationHookInstalled then
+    local hookmeta = K.fn("hookmetamethod")
+    local getnamecall = K.fn("getnamecallmethod")
+    local newclosure = K.fn("newcclosure")
 
-if hookmeta and getnamecall then
-    if not getgenv().KiciaGlobalAnimationHookInstalled then
-        local originalNamecall
+    if hookmeta and getnamecall then
+        local oldNamecall
 
-        local wrapper = function(self, ...)
+        local function wrapper(self, ...)
             local method = getnamecall()
 
             if method == "LoadAnimation"
                 and typeof(self) == "Instance"
-                and (self:IsA("Animator")
-                    or self:IsA("Humanoid")
-                    or self:IsA("AnimationController")) then
+                and self:IsA("Animator") then
 
+                local camera = workspace.CurrentCamera
                 local args = table.pack(...)
-                local animationObject = args[1]
+                local animation = args[1]
 
-                if typeof(animationObject) == "Instance"
-                    and animationObject:IsA("Animation") then
+                -- RIVALS' first-person viewmodel is camera-owned.
+                -- Do not touch character, enemy, or NPC animators.
+                local isLocalViewmodel =
+                    camera ~= nil
+                    and self:IsDescendantOf(camera)
 
-                    local sourceId = animationObject.AnimationId
-                    local normalizedSource =
-                        normalizeModelAnimationId(sourceId)
+                if isLocalViewmodel
+                    and typeof(animation) == "Instance"
+                    and animation:IsA("Animation") then
 
+                    local sourceId = animation.AnimationId
                     local replacementId =
                         getSkinModelAnimationReplacement(sourceId)
 
                     if replacementId
-                        and replacementId ~= normalizedSource then
+                        and replacementId ~= normalizeModelAnimationId(sourceId) then
 
-                        local cloneOk, replacementAnimation =
-                            pcall(function()
-                                local clone = Instance.new("Animation")
-                                clone.Name =
-                                    animationObject.Name .. "_KiciaReplacement"
-                                clone.AnimationId = replacementId
-                                clone.Parent = animationObject.Parent
+                        local clone = Instance.new("Animation")
+                        clone.Name = animation.Name .. "_KiciaReplacement"
+                        clone.AnimationId = replacementId
 
-                                return clone
-                            end)
+                        table.insert(replacementObjects, clone)
 
-                        if cloneOk and replacementAnimation then
-                            table.insert(
-                                _skinAnimReplacementObjects,
-                                replacementAnimation
-                            )
+                        args[1] = clone
 
-                            args[1] = replacementAnimation
+                        local ok, result = pcall(function()
+                            return oldNamecall(self, table.unpack(args, 1, args.n))
+                        end)
 
-                            print(
-                                "[Kicia Animations] Replacing: "
-                                .. tostring(normalizedSource)
-                                .. " -> "
-                                .. tostring(replacementId)
-                            )
-
-                            local success, results = pcall(function()
-                                return table.pack(
-                                    originalNamecall(
-                                        self,
-                                        table.unpack(args, 1, args.n)
-                                    )
-                                )
-                            end)
-
-                            if success then
-                                return table.unpack(results, 1, results.n)
-                            end
-
-                            warn(
-                                "[Kicia Animations] Replacement failed: "
-                                .. tostring(results)
-                            )
+                        if ok then
+                            return result
                         end
+
+                        warn("[Kicia] Viewmodel animation replacement failed: " .. tostring(result))
                     end
                 end
             end
 
-            return originalNamecall(self, ...)
+            return oldNamecall(self, ...)
         end
 
-        local success, result = pcall(function()
-            originalNamecall = hookmeta(
+        local ok, result = pcall(function()
+            oldNamecall = hookmeta(
                 game,
                 "__namecall",
                 newclosure and newclosure(wrapper) or wrapper
             )
         end)
 
-        if success and originalNamecall then
-            getgenv().KiciaGlobalAnimationHookInstalled = true
-            print("[Kicia Animations] Global animation hook installed.")
+        if ok and oldNamecall then
+            getgenv().KiciaLocalViewmodelAnimationHookInstalled = true
+            print("[Kicia] Local viewmodel animation hook installed.")
         else
-            warn("[Kicia Animations] Failed to install animation hook.")
+            warn("[Kicia] Could not install animation hook: " .. tostring(result))
         end
+    else
+        warn("[Kicia] Required hook functions are unavailable.")
     end
-else
-    warn("[Kicia Animations] Missing hookmetamethod/getnamecallmethod.")
 end
 
-print("[Kicia Animations] Replacement system loaded.")
 
 v134 = v123:AddTextBox({ Label = "Search Skins" })
 v135 = v123:AddSkinChanger({ HeightMode = "Fill", State = "Loading" })
