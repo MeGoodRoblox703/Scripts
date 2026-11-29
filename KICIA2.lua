@@ -60535,7 +60535,7 @@ local function parseAdditionalSkinImages(value)
     return result
 end
 
-skinEditApply:OnClick(function()
+local function applyCurrentSkinEdit()
     local weaponName = tostring(skinEditWeapon.Value or ""):match("^%s*(.-)%s*$")
     local originalName = tostring(skinEditOriginal.Value or ""):match("^%s*(.-)%s*$")
     local displayName = tostring(skinEditDisplay.Value or ""):match("^%s*(.-)%s*$")
@@ -60653,15 +60653,16 @@ skinEditApply:OnClick(function()
     else
         skinEditStatus:SetLabel("Applied for this session, but could not save: " .. tostring(saveError))
     end
+end
+
+skinEditApply:OnClick(function()
+    applyCurrentSkinEdit()
 end)
 
+-- Save also reads, validates, applies, and persists every value currently
+-- entered in the editor boxes (including all populated animation rows).
 skinEditSave:OnClick(function()
-    local saved, saveError = saveSkinVisualOverrides()
-    if saved then
-        skinEditStatus:SetLabel("Saved all skin name / icon edits. They will load next time.")
-    else
-        skinEditStatus:SetLabel("Save failed: " .. tostring(saveError))
-    end
+    applyCurrentSkinEdit()
 end)
 
 skinEditReset:OnClick(function()
@@ -61159,7 +61160,7 @@ task.spawn(function()
                 end
             end
         end
-        task.wait(0.01)
+        task.wait(0.1)
     end
 end)
 
