@@ -61322,185 +61322,139 @@ local function stopConflictingReplacementTracks(animator, incomingSlot)
     end
 end
 
+local activeWeaponSounds = {}
+local weaponSoundGeneration = {}
+
+local function destroyTrackedSound(weaponName, sound)
+    local key = tostring(weaponName or "")
+    local sounds = activeWeaponSounds[key]
+    if sounds then
+        sounds[sound] = nil
+        if next(sounds) == nil then activeWeaponSounds[key] = nil end
+    end
+    if sound and sound.Parent then
+        pcall(function() sound:Stop() end)
+        sound:Destroy()
+    end
+end
+
 local function getWeaponAnimationSoundEffects(weaponName, wantedSlot)
-    local function collect(weaponSkins, exactSlot)
-        local found = {}
-        if type(weaponSkins) ~= "table" then return found end
-        for skinName, entry in pairs(weaponSkins) do
-            if type(entry) == "table" and type(entry.SoundEffects) == "table" then
-                for _, effect in ipairs(entry.SoundEffects) do
-                    if type(effect) == "table" and type(effect.SoundId) == "string" then
-                        local configuredSlot = tostring(effect.Slot or "")
-                        if not exactSlot or configuredSlot == wantedSlot
-                            or string.lower(configuredSlot) == string.lower(tostring(wantedSlot or "")) then
-                            table.insert(found, effect)
-                            print("[AnimationSoundEffect] Found saved cue:", tostring(weaponName),
-                                tostring(skinName), "configured slot:", configuredSlot,
-                                "requested slot:", tostring(wantedSlot), "ID:", effect.SoundId)
-                        end
-                    end
+    local found = {}
+    local weaponSkins = weaponName and skinVisualOverrides[weaponName]
+    if type(weaponSkins) ~= "table" then return found end
+
+    -- Only return cues explicitly assigned to this exact animation slot.
+    -- Falling back to every cue on a weapon (or every weapon) made Equip
+    -- trigger unrelated sounds and could queue a long chain of delayed cues.
+    local wanted = string.lower(tostring(wantedSlot or ""))
+    for _, entry in pairs(weaponSkins) do
+        if type(entry) == "table" and type(entry.SoundEffects) == "table" then
+            for _, effect in ipairs(entry.SoundEffects) do
+                if type(effect) == "table" and type(effect.SoundId) == "string"
+                    and string.lower(tostring(effect.Slot or "")) == wanted then
+                    table.insert(found, effect)
                 end
             end
         end
-        return found
     end
-
-    -- Prefer cues for the current weapon and exact animation slot.
-    if weaponName then
-        local exact = collect(skinVisualOverrides[weaponName], true)
-        if #exact > 0 then return exact end
-
-        -- If the cue is saved on this weapon but its slot label differs from
-        -- the runtime's detected slot, still play it instead of silently
-        -- dropping it. This also prints both slot names for diagnosis.
-        local weaponCues = collect(skinVisualOverrides[weaponName], false)
-        if #weaponCues > 0 then
-            warn("[AnimationSoundEffect] No exact slot match for", tostring(weaponName),
-                tostring(wantedSlot), "- falling back to this weapon's saved cue(s).")
-            return weaponCues
-        end
-    end
-
-    -- Last-resort fallback: scan all saved weapon/skin entries.
-    local exactAll, allCues = {}, {}
-    for savedWeapon, weaponSkins in pairs(skinVisualOverrides) do
-        for _, effect in ipairs(collect(weaponSkins, false)) do
-            table.insert(allCues, effect)
-            local configuredSlot = tostring(effect.Slot or "")
-            if configuredSlot == wantedSlot
-                or string.lower(configuredSlot) == string.lower(tostring(wantedSlot or "")) then
-                table.insert(exactAll, effect)
-            end
-        end
-    end
-    if #exactAll > 0 then return exactAll end
-    if #allCues > 0 then
-        warn("[AnimationSoundEffect] No exact slot match anywhere for", tostring(wantedSlot),
-            "- falling back to all saved cue(s).")
-        return allCues
-    end
-
-    warn("[AnimationSoundEffect] No SoundEffects data exists in skinVisualOverrides.",
-        "Current weapon:", tostring(weaponName), "requested slot:", tostring(wantedSlot))
-    return {}
+    return found
 end
 
 local function cleanupWeaponWorkspaceSounds(weaponName)
-    local targetWeapon = tostring(weaponName or "")
-    for _, instance in ipairs(workspace:GetDescendants()) do
-        if instance:IsA("Sound") and instance:GetAttribute("AnimationSoundWeapon") == targetWeapon then
-            pcall(function() instance:Stop() end)
-            instance:Destroy()
+    local key = tostring(weaponName or "")
+    -- Invalidate every delayed cue callback from this equip cycle first.
+    weaponSoundGeneration[key] = (weaponSoundGeneration[key] or 0) + 1
+    local sounds = activeWeaponSounds[key]
+    if sounds then
+        for sound in pairs(sounds) do
+            if sound and sound.Parent then
+                pcall(function() sound:Stop() end)
+                sound:Destroy()
+            end
         end
+        activeWeaponSounds[key] = nil
     end
 end
 
 local function playWeaponAnimationSoundEffects(weaponName, slotName, animationTrack)
-    local soundName = tostring(slotName)
+    local weaponKey = tostring(weaponName or "")
+    local soundName = tostring(slotName or "")
+    local generation = weaponSoundGeneration[weaponKey] or 0
     local animationStopped = false
+    local trackSounds = {}
 
-    -- Remove every matching Sound anywhere under Workspace, including sounds
-    -- parented inside models/folders rather than directly to Workspace.
-    local function cleanupWorkspaceSounds()
-        for _, instance in ipairs(workspace:GetDescendants()) do
-            if instance:IsA("Sound") and instance.Name == soundName then
-                pcall(function() instance:Stop() end)
-                instance:Destroy()
-            end
+    local function cancelAnimationSounds()
+        if animationStopped then return end
+        animationStopped = true
+        for sound in pairs(trackSounds) do
+            destroyTrackedSound(weaponKey, sound)
+            trackSounds[sound] = nil
         end
     end
 
-    -- Tie sound lifetime to this animation. When the animation stops, clean
-    -- up all Workspace sounds bearing this animation slot's name.
     if animationTrack then
-        animationTrack.Stopped:Connect(function()
-            animationStopped = true
-            cleanupWorkspaceSounds()
-        end)
-
-        -- Handle a track that was already stopped before the listener attached.
-        if not animationTrack.IsPlaying then
-            animationStopped = true
-            cleanupWorkspaceSounds()
-        end
+        animationTrack.Stopped:Connect(cancelAnimationSounds)
+        if not animationTrack.IsPlaying then cancelAnimationSounds() end
     end
+    if animationStopped then return end
 
     local effects = getWeaponAnimationSoundEffects(weaponName, slotName)
-    print("[AnimationSoundEffect] Triggered:", tostring(weaponName), soundName, "cue count:", #effects)
-
-    if #effects == 0 then
-        warn("[AnimationSoundEffect] No sound cues found for this weapon/animation slot.")
-        return
-    end
+    if #effects == 0 then return end
 
     local debris = game:GetService("Debris")
-    for index, effect in ipairs(effects) do
-        local soundId = normalizeModelAnimationId(effect.SoundId)
-        if not soundId then
-            warn("[AnimationSoundEffect] Cue", index, "has an invalid/empty SoundId:", tostring(effect.SoundId))
-            continue
-        end
-
-        -- Do not create or play a cue if its animation has already stopped.
-        if animationStopped or (animationTrack and not animationTrack.IsPlaying) then
-            cleanupWorkspaceSounds()
+    for _, effect in ipairs(effects) do
+        if animationStopped or (animationTrack and not animationTrack.IsPlaying)
+            or (weaponSoundGeneration[weaponKey] or 0) ~= generation then
+            cancelAnimationSounds()
             break
         end
 
-        local sound = Instance.new("Sound")
-        sound.Name = soundName
-        sound:SetAttribute("AnimationSoundWeapon", tostring(weaponName or ""))
-        sound.SoundId = soundId
-        sound.Volume = 1
-        sound.PlaybackSpeed = math.clamp(tonumber(effect.Speed) or 1, 0.05, 5)
-        sound.RollOffMode = Enum.RollOffMode.InverseTapered
-        sound.Parent = workspace
-
-        local pitchShift = Instance.new("PitchShiftSoundEffect")
-        pitchShift.Octave = math.clamp(tonumber(effect.Pitch) or 1, 0.5, 2)
-        pitchShift.Parent = sound
-
-        local delaySeconds = math.max(0, tonumber(effect.Time) or 0)
-        print("[AnimationSoundEffect] CREATED in Workspace:", sound:GetFullName(),
-            "SoundId:", sound.SoundId, "delay:", delaySeconds,
-            "speed:", sound.PlaybackSpeed, "pitch:", pitchShift.Octave)
-
-        task.delay(delaySeconds, function()
-            if animationStopped or (animationTrack and not animationTrack.IsPlaying) then
-                cleanupWorkspaceSounds()
-                return
-            end
-
-            if not sound.Parent then
-                warn("[AnimationSoundEffect] Sound was removed before playback:", soundId)
-                return
-            end
-
-            local endedConnection
-            endedConnection = sound.Ended:Connect(function()
-                if endedConnection then
-                    endedConnection:Disconnect()
-                    endedConnection = nil
+        local soundId = normalizeModelAnimationId(effect.SoundId)
+        if soundId then
+            local delaySeconds = math.max(0, tonumber(effect.Time) or 0)
+            task.delay(delaySeconds, function()
+                -- Do not even create the Sound instance until its cue is due.
+                -- This keeps long/delayed cue lists from accumulating instances
+                -- during equip, and cancels later cues after stop/unequip.
+                if animationStopped
+                    or (animationTrack and not animationTrack.IsPlaying)
+                    or (weaponSoundGeneration[weaponKey] or 0) ~= generation then
+                    return
                 end
-                print("[AnimationSoundEffect] ENDED:", soundId)
-                if sound.Parent then sound:Destroy() end
+
+                local sound = Instance.new("Sound")
+                sound.Name = soundName
+                sound:SetAttribute("AnimationSoundWeapon", weaponKey)
+                sound.SoundId = soundId
+                sound.Volume = 1
+                sound.PlaybackSpeed = math.clamp(tonumber(effect.Speed) or 1, 0.05, 5)
+                sound.RollOffMode = Enum.RollOffMode.InverseTapered
+
+                local pitchShift = Instance.new("PitchShiftSoundEffect")
+                pitchShift.Octave = math.clamp(tonumber(effect.Pitch) or 1, 0.5, 2)
+                pitchShift.Parent = sound
+
+                activeWeaponSounds[weaponKey] = activeWeaponSounds[weaponKey] or {}
+                activeWeaponSounds[weaponKey][sound] = true
+                trackSounds[sound] = true
+                sound.Parent = workspace
+
+                local endedConnection
+                endedConnection = sound.Ended:Connect(function()
+                    if endedConnection then endedConnection:Disconnect() end
+                    destroyTrackedSound(weaponKey, sound)
+                    trackSounds[sound] = nil
+                end)
+
+                local ok = pcall(function() sound:Play() end)
+                if not ok then
+                    destroyTrackedSound(weaponKey, sound)
+                    trackSounds[sound] = nil
+                    return
+                end
+                debris:AddItem(sound, 30)
             end)
-
-            local ok, err = pcall(function()
-                sound:Play()
-            end)
-
-            if ok then
-                print("[AnimationSoundEffect] PLAY() CALLED:", soundId,
-                    "IsPlaying:", sound.IsPlaying, "IsLoaded:", sound.IsLoaded)
-            else
-                warn("[AnimationSoundEffect] PLAY() FAILED:", soundId, tostring(err))
-                sound:Destroy()
-                return
-            end
-
-            debris:AddItem(sound, 30)
-        end)
+        end
     end
 end
 
