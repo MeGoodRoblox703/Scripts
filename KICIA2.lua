@@ -609,23 +609,27 @@ local v86 = {
 task.spawn(function()
     while true do
         local viewModels = workspace:FindFirstChild("ViewModels")
-        local firstPerson = viewModels and viewModels:FindFirstChild("FirstPerson", true)
+        print("ViewModels:", viewModels)
 
-        if firstPerson then
-            for _, model in ipairs(firstPerson:GetChildren()) do
-                if model:IsA("Model") then
-                    local animationController = model:FindFirstChild("AnimationController")
-                    local animator = animationController and animationController:FindFirstChild("Animator")
+        if viewModels then
+            local firstPerson = viewModels:FindFirstChild("FirstPerson", true)
+            print("FirstPerson:", firstPerson)
 
-                    if animator then
-                        print("Inner model:", model:GetFullName())
-                        print("Animator:", animator:GetFullName())
+            if firstPerson then
+                for _, obj in ipairs(firstPerson:GetDescendants()) do
+                    print("Descendant:", obj:GetFullName(), obj.ClassName)
+
+                    if obj:IsA("AnimationController") then
+                        print("AnimationController found:", obj:GetFullName())
+
+                        local animator = obj:FindFirstChildOfClass("Animator")
+                        print("Animator:", animator)
                     end
                 end
             end
         end
 
-        task.wait(2)
+        task.wait(3)
     end
 end)
 
