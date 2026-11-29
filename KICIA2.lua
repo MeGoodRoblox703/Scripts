@@ -61333,9 +61333,15 @@ local function watchWeaponAnimator(animator, firstPerson)
 
         allowedReplacementTracks[replacementTrack] = true
         tracks[sourceId] = { Track = replacementTrack, Slot = replacementSlot or "" }
-        local stoppingSourceForReplacement = true
-        track.Stopped:Connect(function()
-            if not stoppingSourceForReplacement then
+        -- If the original/source track ends naturally, stop its replacement.
+        -- Disconnect this listener BEFORE intentionally stopping the source
+        -- below; Stopped can fire asynchronously, after a boolean guard has
+        -- already been flipped, which used to stop Sprint immediately too.
+        local sourceStoppedConnection
+        sourceStoppedConnection = track.Stopped:Connect(function()
+            if sourceStoppedConnection then
+                sourceStoppedConnection:Disconnect()
+                sourceStoppedConnection = nil
                 pcall(function() replacementTrack:Stop(0.05) end)
             end
         end)
@@ -61364,8 +61370,11 @@ local function watchWeaponAnimator(animator, firstPerson)
 
         -- Stop only the exact source track being replaced. Suppress the
         -- source-stopped cleanup for this intentional replacement stop.
+        if sourceStoppedConnection then
+            sourceStoppedConnection:Disconnect()
+            sourceStoppedConnection = nil
+        end
         track:Stop(0.05)
-        stoppingSourceForReplacement = false
     end)
 end
 
