@@ -60789,6 +60789,12 @@ local function applyCurrentSkinEdit()
     elseif type(entry.ModelAnimations) ~= "table" then
         entry.ModelAnimations = nil
     end
+    print("[AnimationSoundEffect] Editor collected", #soundEffects, "cue(s) for",
+        weaponName, "/", originalName)
+    for cueIndex, cue in ipairs(soundEffects) do
+        print("[AnimationSoundEffect] Saving cue", cueIndex, "slot:", cue.Slot,
+            "ID:", cue.SoundId, "time:", cue.Time)
+    end
     if #soundEffects > 0 then
         entry.SoundEffects = soundEffects
     elseif #skinAnimationSoundRows > 0 then
@@ -61317,37 +61323,66 @@ local function stopConflictingReplacementTracks(animator, incomingSlot)
 end
 
 local function getWeaponAnimationSoundEffects(weaponName, wantedSlot)
-    local function collect(weaponSkins)
+    local function collect(weaponSkins, exactSlot)
         local found = {}
         if type(weaponSkins) ~= "table" then return found end
-        for _, entry in pairs(weaponSkins) do
+        for skinName, entry in pairs(weaponSkins) do
             if type(entry) == "table" and type(entry.SoundEffects) == "table" then
                 for _, effect in ipairs(entry.SoundEffects) do
-                    if effect.Slot == wantedSlot and type(effect.SoundId) == "string" then
-                        -- Multiple cues on the same animation are intentional:
-                        -- each one keeps its own trigger time and settings.
-                        table.insert(found, effect)
+                    if type(effect) == "table" and type(effect.SoundId) == "string" then
+                        local configuredSlot = tostring(effect.Slot or "")
+                        if not exactSlot or configuredSlot == wantedSlot
+                            or string.lower(configuredSlot) == string.lower(tostring(wantedSlot or "")) then
+                            table.insert(found, effect)
+                            print("[AnimationSoundEffect] Found saved cue:", tostring(weaponName),
+                                tostring(skinName), "configured slot:", configuredSlot,
+                                "requested slot:", tostring(wantedSlot), "ID:", effect.SoundId)
+                        end
                     end
                 end
             end
         end
         return found
     end
+
+    -- Prefer cues for the current weapon and exact animation slot.
     if weaponName then
-        local effects = collect(skinVisualOverrides[weaponName])
-        if #effects > 0 then return effects end
+        local exact = collect(skinVisualOverrides[weaponName], true)
+        if #exact > 0 then return exact end
+
+        -- If the cue is saved on this weapon but its slot label differs from
+        -- the runtime's detected slot, still play it instead of silently
+        -- dropping it. This also prints both slot names for diagnosis.
+        local weaponCues = collect(skinVisualOverrides[weaponName], false)
+        if #weaponCues > 0 then
+            warn("[AnimationSoundEffect] No exact slot match for", tostring(weaponName),
+                tostring(wantedSlot), "- falling back to this weapon's saved cue(s).")
+            return weaponCues
+        end
     end
-    local all, seen = {}, {}
-    for _, weaponSkins in pairs(skinVisualOverrides) do
-        for _, effect in ipairs(collect(weaponSkins)) do
-            local key = table.concat({effect.SoundId, tostring(effect.Time), tostring(effect.Speed), tostring(effect.Pitch)}, "|")
-            if not seen[key] then
-                seen[key] = true
-                table.insert(all, effect)
+
+    -- Last-resort fallback: scan all saved weapon/skin entries.
+    local exactAll, allCues = {}, {}
+    for savedWeapon, weaponSkins in pairs(skinVisualOverrides) do
+        for _, effect in ipairs(collect(weaponSkins, false)) do
+            table.insert(allCues, effect)
+            local configuredSlot = tostring(effect.Slot or "")
+            if configuredSlot == wantedSlot
+                or string.lower(configuredSlot) == string.lower(tostring(wantedSlot or "")) then
+                table.insert(exactAll, effect)
             end
         end
     end
-    return all
+    if #exactAll > 0 then return exactAll end
+    if #allCues > 0 then
+        warn("[AnimationSoundEffect] No exact slot match anywhere for", tostring(wantedSlot),
+            "- falling back to all saved cue(s).")
+        return allCues
+    end
+
+    warn("[AnimationSoundEffect] No SoundEffects data exists in skinVisualOverrides.",
+        "Current weapon:", tostring(weaponName), "requested slot:", tostring(wantedSlot))
+    return {}
 end
 
 local function playWeaponAnimationSoundEffects(weaponName, slotName, animationTrack)
