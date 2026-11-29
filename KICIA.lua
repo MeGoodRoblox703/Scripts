@@ -61012,16 +61012,32 @@ if not _skinAnimHookInstalled then
                         warn("[Kicia][AnimDebug] LoadAnimation argument 1 is not an Animation instance:",
                             typeof(animationObject), tostring(animationObject))
                     end
-                elseif method == "Play" and selfClass == "AnimationTrack" then
-                    local trackAnimation, trackId, trackPath = nil, "", "unavailable"
-                    pcall(function()
-                        trackAnimation = self.Animation
-                        if trackAnimation then trackId = trackAnimation.AnimationId end
-                    end)
-                    pcall(function() trackPath = self:GetFullName() end)
-                    print("[Kicia][AnimScan] TRACK PLAY | track:", tostring(self.Name),
-                        "path:", tostring(trackPath), "animation:", tostring(trackAnimation),
-                        "animationId:", tostring(trackId))
+                else
+                    -- Broader diagnostic coverage for custom weapon animation APIs.
+                    -- This observes namecall-based methods whose names mention animation,
+                    -- plus Play calls on objects identified as animation tracks.
+                    local methodText = string.lower(tostring(method or ""))
+                    local looksAnimationRelated = string.find(methodText, "anim", 1, true) ~= nil
+                    local looksLikeTrackPlay = method == "Play" and
+                        (selfClass == "AnimationTrack" or string.find(string.lower(tostring(selfPath)), "viewmodel", 1, true) ~= nil)
+                    if looksAnimationRelated or looksLikeTrackPlay then
+                        print("[Kicia][AnimScan] RELATED CALL | method:", tostring(method),
+                            "receiver class:", tostring(selfClass), "receiver path:", tostring(selfPath),
+                            "arg count:", tostring(args.n))
+                        for i = 1, args.n do
+                            local arg = args[i]
+                            if typeof(arg) == "Instance" then
+                                local argPath, argClass, argId = "unavailable", "unknown", ""
+                                pcall(function() argPath = arg:GetFullName() end)
+                                pcall(function() argClass = arg.ClassName end)
+                                if arg:IsA("Animation") then pcall(function() argId = arg.AnimationId end) end
+                                print("[Kicia][AnimScan]   ARG", i, "class:", argClass,
+                                    "name:", arg.Name, "path:", argPath, "animationId:", tostring(argId))
+                            else
+                                print("[Kicia][AnimScan]   ARG", i, "type:", typeof(arg), "value:", tostring(arg))
+                            end
+                        end
+                    end
                 end
                 return _skinAnimOldNamecall(self, ...)
             end
@@ -61029,13 +61045,42 @@ if not _skinAnimHookInstalled then
         end)
         if hookOk then
             getgenv().KiciaSkinModelAnimationHookInstalledV4 = true
-            print("[Kicia][AnimScan] Hook installed (V4). Watching every LoadAnimation call and AnimationTrack:Play.")
+            print("[Kicia][AnimScan] Hook installed (V4). Watching LoadAnimation namecalls, animation-named APIs, likely track Play calls, and Animation instances.")
         else
             warn("[Kicia] Could not install local model animation replacement hook.")
         end
     else
         warn("[Kicia] Executor lacks hookmetamethod/getnamecallmethod; model animation replacement is saved but cannot run here.")
     end
+end
+
+-- Observe Animation instances created anywhere in the client, including ones
+-- that are never passed through a detectable LoadAnimation namecall. This is
+-- supplementary: it cannot see opaque engine-internal or non-Instance tracks.
+if not getgenv().KiciaAnimationInstanceWatcherV1 then
+    getgenv().KiciaAnimationInstanceWatcherV1 = true
+    local function watchAnimationInstance(obj)
+        if typeof(obj) ~= "Instance" or not obj:IsA("Animation") then return end
+        local function report(reason)
+            local path = "unavailable"
+            pcall(function() path = obj:GetFullName() end)
+            print("[Kicia][AnimScan] ANIMATION INSTANCE |", reason,
+                "name:", tostring(obj.Name), "path:", tostring(path),
+                "id:", tostring(obj.AnimationId))
+        end
+        report("observed")
+        obj:GetPropertyChangedSignal("AnimationId"):Connect(function()
+            report("AnimationId changed")
+        end)
+        obj.AncestryChanged:Connect(function()
+            report("ancestry changed")
+        end)
+    end
+    for _, obj in ipairs(game:GetDescendants()) do
+        if obj:IsA("Animation") then watchAnimationInstance(obj) end
+    end
+    game.DescendantAdded:Connect(watchAnimationInstance)
+    print("[Kicia][AnimScan] Instance watcher active: existing/new Animation objects and ID changes.")
 end
 
 v134 = v123:AddTextBox({ Label = "Search Skins" })
