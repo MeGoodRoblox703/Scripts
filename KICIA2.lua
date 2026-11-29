@@ -60417,8 +60417,14 @@ local meshReplacementIdBox = skinEditSection:AddTextBox({
     Label = "Replacement Mesh Asset ID",
     Placeholder = "Replacement mesh ID (or rbxassetid://...)",
 })
+local meshInputRows = {
+    { Original = meshOriginalIdBox, Replacement = meshReplacementIdBox },
+}
+local meshAddInputRowButton = skinEditSection:AddButton({
+    Label = "+ Add Another Mesh ID Pair",
+})
 local meshAddPairButton = skinEditSection:AddButton({
-    Label = "Add Mesh Replacement",
+    Label = "Add All Entered Mesh Replacements",
     Variant = "primary",
 })
 local meshApplyAllButton = skinEditSection:AddButton({
@@ -61396,42 +61402,79 @@ end
 
 loadMeshReplacementPairs()
 
-meshAddPairButton:OnClick(function()
-    local originalId = normalizeMeshAssetId(meshOriginalIdBox.Value)
-    local replacementId = normalizeMeshAssetId(meshReplacementIdBox.Value)
-    if not originalId or not replacementId then
-        meshReplaceStatus:SetLabel("Enter valid numeric original and replacement mesh IDs.")
-        return
-    end
-    if originalId == replacementId then
-        meshReplaceStatus:SetLabel("Original and replacement mesh IDs must be different.")
-        return
-    end
+local function addMeshInputRow()
+    local rowNumber = #meshInputRows + 1
+    local originalBox = skinEditSection:AddTextBox({
+        Label = "Original Mesh Asset ID " .. rowNumber,
+        Placeholder = "Original mesh ID (or rbxassetid://...)",
+    })
+    local replacementBox = skinEditSection:AddTextBox({
+        Label = "Replacement Mesh Asset ID " .. rowNumber,
+        Placeholder = "Replacement mesh ID (or rbxassetid://...)",
+    })
+    table.insert(meshInputRows, {
+        Original = originalBox,
+        Replacement = replacementBox,
+    })
+end
 
-    for _, pair in ipairs(meshReplacementPairs) do
-        if pair.OriginalId == originalId then
-            pair.ReplacementId = replacementId
-            local saved, saveError = saveMeshReplacementPairs()
-            refreshMeshReplacementRows()
-            local matched, replaced, message = applyAllFirstPersonMeshReplacements()
-            meshReplaceStatus:SetLabel(string.format(
-                "Updated pair. Scan: %d matched, %d replaced. %s",
-                matched, replaced, saved and "" or tostring(saveError or message or "")
-            ))
-            return
+meshAddInputRowButton:OnClick(function()
+    addMeshInputRow()
+    meshReplaceStatus:SetLabel(
+        "Added another input pair. Fill in as many as needed, then click Add All Entered Mesh Replacements."
+    )
+end)
+
+meshAddPairButton:OnClick(function()
+    local added, updated, invalid = 0, 0, 0
+
+    for _, inputRow in ipairs(meshInputRows) do
+        local originalRaw = tostring(inputRow.Original.Value or ""):match("^%s*(.-)%s*$")
+        local replacementRaw = tostring(inputRow.Replacement.Value or ""):match("^%s*(.-)%s*$")
+
+        if originalRaw ~= "" or replacementRaw ~= "" then
+            local originalId = normalizeMeshAssetId(originalRaw)
+            local replacementId = normalizeMeshAssetId(replacementRaw)
+
+            if not originalId or not replacementId or originalId == replacementId then
+                invalid = invalid + 1
+            else
+                local found = false
+                for _, pair in ipairs(meshReplacementPairs) do
+                    if pair.OriginalId == originalId then
+                        pair.ReplacementId = replacementId
+                        found = true
+                        updated = updated + 1
+                        break
+                    end
+                end
+
+                if not found then
+                    table.insert(meshReplacementPairs, {
+                        OriginalId = originalId,
+                        ReplacementId = replacementId,
+                    })
+                    added = added + 1
+                end
+            end
         end
     end
 
-    table.insert(meshReplacementPairs, {
-        OriginalId = originalId,
-        ReplacementId = replacementId,
-    })
+    if added == 0 and updated == 0 then
+        meshReplaceStatus:SetLabel(
+            invalid > 0 and ("No valid pairs added. " .. invalid .. " row(s) need valid, different IDs.")
+            or "Enter at least one original/replacement ID pair."
+        )
+        return
+    end
+
     local saved, saveError = saveMeshReplacementPairs()
     refreshMeshReplacementRows()
     local matched, replaced, message = applyAllFirstPersonMeshReplacements()
     meshReplaceStatus:SetLabel(string.format(
-        "Added pair. Scan: %d matched, %d replaced. %s",
-        matched, replaced, saved and "" or tostring(saveError or message or "")
+        "Saved %d new pair(s), updated %d pair(s), %d invalid row(s). Scan: %d matched, %d replaced. %s",
+        added, updated, invalid, matched, replaced,
+        saved and (message or "") or tostring(saveError or "")
     ))
 end)
 
