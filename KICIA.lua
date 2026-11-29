@@ -605,6 +605,30 @@ local v86 = {
     [199] = "Unload",
     [200] = 26,
 }
+
+task.spawn(function()
+    while true do
+        local viewModels = workspace:FindFirstChild("ViewModels")
+
+        if viewModels then
+            for _, obj in ipairs(viewModels:GetDescendants()) do
+                if obj:IsA("Model") and obj.Name == "FirstPerson" then
+                    print("Found:", obj:GetFullName())
+
+                    for _, descendant in ipairs(obj:GetDescendants()) do
+                        print(descendant:GetFullName(), descendant.ClassName)
+                    end
+                end
+            end
+        end
+
+        task.wait(2)
+    end
+end)
+
+-- Your rest of the script continues executing here
+print("Main script continues.")
+
 --  Environment Kicia's modules expect: the module table and the aliases its
 --  loader set up before them (v102 = rawget, v103 = rawset, v107 = pcall).
 local tbl17: { [string]: any } = { cache = {} }
