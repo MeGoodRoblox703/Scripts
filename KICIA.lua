@@ -61054,33 +61054,52 @@ if not _skinAnimHookInstalled then
     end
 end
 
--- Observe Animation instances created anywhere in the client, including ones
--- that are never passed through a detectable LoadAnimation namecall. This is
--- supplementary: it cannot see opaque engine-internal or non-Instance tracks.
-if not getgenv().KiciaAnimationInstanceWatcherV1 then
-    getgenv().KiciaAnimationInstanceWatcherV1 = true
-    local function watchAnimationInstance(obj)
-        if typeof(obj) ~= "Instance" or not obj:IsA("Animation") then return end
-        local function report(reason)
-            local path = "unavailable"
-            pcall(function() path = obj:GetFullName() end)
-            print("[Kicia][AnimScan] ANIMATION INSTANCE |", reason,
-                "name:", tostring(obj.Name), "path:", tostring(path),
-                "id:", tostring(obj.AnimationId))
+-- Observe Animation instances without blocking UI construction.
+-- The scan runs asynchronously and yields in batches so large games do not
+-- stall the Kicia UI while descendants are enumerated.
+if not getgenv().KiciaAnimationInstanceWatcherV2 then
+    getgenv().KiciaAnimationInstanceWatcherV2 = true
+    task.spawn(function()
+        local function watchAnimationInstance(obj)
+            local ok, isAnimation = pcall(function()
+                return typeof(obj) == "Instance" and obj:IsA("Animation")
+            end)
+            if not ok or not isAnimation then return end
+            local function report(reason)
+                local path = "unavailable"
+                pcall(function() path = obj:GetFullName() end)
+                local id = "unavailable"
+                pcall(function() id = obj.AnimationId end)
+                print("[Kicia][AnimScan] ANIMATION INSTANCE |", reason,
+                    "name:", tostring(obj.Name), "path:", tostring(path),
+                    "id:", tostring(id))
+            end
+            report("observed")
+            pcall(function()
+                obj:GetPropertyChangedSignal("AnimationId"):Connect(function()
+                    report("AnimationId changed")
+                end)
+                obj.AncestryChanged:Connect(function()
+                    report("ancestry changed")
+                end)
+            end)
         end
-        report("observed")
-        obj:GetPropertyChangedSignal("AnimationId"):Connect(function()
-            report("AnimationId changed")
+
+        print("[Kicia][AnimScan] Background instance scan started.")
+        local ok, descendants = pcall(function() return game:GetDescendants() end)
+        if ok and type(descendants) == "table" then
+            for index, obj in ipairs(descendants) do
+                watchAnimationInstance(obj)
+                if index % 250 == 0 then task.wait() end
+            end
+        else
+            warn("[Kicia][AnimScan] Could not enumerate existing descendants:", tostring(descendants))
+        end
+        pcall(function()
+            game.DescendantAdded:Connect(watchAnimationInstance)
         end)
-        obj.AncestryChanged:Connect(function()
-            report("ancestry changed")
-        end)
-    end
-    for _, obj in ipairs(game:GetDescendants()) do
-        if obj:IsA("Animation") then watchAnimationInstance(obj) end
-    end
-    game.DescendantAdded:Connect(watchAnimationInstance)
-    print("[Kicia][AnimScan] Instance watcher active: existing/new Animation objects and ID changes.")
+        print("[Kicia][AnimScan] Background instance watcher active.")
+    end)
 end
 
 v134 = v123:AddTextBox({ Label = "Search Skins" })
