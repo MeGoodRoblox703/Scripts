@@ -61215,7 +61215,7 @@ local function isLocalPlayerMovingOnGround()
     return moving and not airborne
 end
 
-local function getWeaponModelForAnimator(animator, firstPerson)
+local function getWeaponNameForAnimator(animator, firstPerson)
     local current = animator and animator.Parent
     while current and current ~= firstPerson do
         if current:IsA("Model") then
@@ -61223,19 +61223,14 @@ local function getWeaponModelForAnimator(animator, firstPerson)
             if modelName ~= "" then
                 for weaponName in pairs(skinVisualOverrides) do
                     if normalizeWeaponModelName(weaponName) == modelName then
-                        return weaponName, current
+                        return weaponName
                     end
                 end
             end
         end
         current = current.Parent
     end
-    return nil, nil
-end
-
-local function getWeaponNameForAnimator(animator, firstPerson)
-    local weaponName = getWeaponModelForAnimator(animator, firstPerson)
-    return weaponName
+    return nil
 end
 
 local function getWeaponAnimationReplacement(weaponName, animationId)
@@ -61457,28 +61452,6 @@ local function playWeaponAnimationSoundEffects(weaponName, slotName, animationTr
                     trackSounds[sound] = nil
                     return
                 end
-
-                -- Stopped events can be missed during rapid weapon/track
-                -- replacement. This short-lived watchdog guarantees that a
-                -- sound cannot outlive its animation or equip generation.
-                task.spawn(function()
-                    while sound.Parent and sound.IsPlaying do
-                        if animationStopped
-                            or (animationTrack and not animationTrack.IsPlaying)
-                            or (weaponSoundGeneration[weaponKey] or 0) ~= generation then
-                            destroyTrackedSound(weaponKey, sound)
-                            trackSounds[sound] = nil
-                            return
-                        end
-                        task.wait(0.05)
-                    end
-                    if sound.Parent and (animationStopped
-                        or (animationTrack and not animationTrack.IsPlaying)
-                        or (weaponSoundGeneration[weaponKey] or 0) ~= generation) then
-                        destroyTrackedSound(weaponKey, sound)
-                        trackSounds[sound] = nil
-                    end
-                end)
                 debris:AddItem(sound, 30)
             end)
         end
@@ -61560,35 +61533,14 @@ end
 local function watchWeaponAnimator(animator, firstPerson)
     if watchedWeaponAnimators[animator] then return end
     watchedWeaponAnimators[animator] = true
+    -- Cache the weapon identity while the animator is still inside its model;
+    -- once unequipped, its ancestry may already be gone when the event fires.
+    local trackedWeaponName = getWeaponNameForAnimator(animator, firstPerson)
 
-    -- Cache the weapon identity for sound cleanup. Sound cleanup is kept
-    -- separate from animation-track management so ancestry changes during
-    -- normal viewmodel transitions cannot interrupt replacement animations.
-    local trackedWeaponName, trackedWeaponModel = getWeaponModelForAnimator(animator, firstPerson)
-
-    local function weaponIsStillEquipped()
-        if not trackedWeaponModel or not firstPerson then return false end
-        local ok, result = pcall(function()
-            return trackedWeaponModel:IsDescendantOf(firstPerson)
-        end)
-        return ok and result
-    end
-
-    if trackedWeaponModel then
-        trackedWeaponModel.AncestryChanged:Connect(function()
-            task.defer(function()
-                if not weaponIsStillEquipped() then
-                    cleanupWeaponWorkspaceSounds(trackedWeaponName)
-                end
-            end)
-        end)
-    end
-
-    -- Preserve the original animation lifecycle: only stop replacement
-    -- tracks when the Animator itself is actually removed, not whenever its
-    -- containing model changes ancestry.
     animator.AncestryChanged:Connect(function(_, parent)
         if parent == nil then
+            -- The weapon viewmodel/animator is being removed (unequipped).
+            -- Stop every sound created for this weapon, regardless of slot.
             cleanupWeaponWorkspaceSounds(trackedWeaponName)
             stopAnimatorReplacementTracks(animator)
         end
