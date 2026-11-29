@@ -61405,7 +61405,7 @@ local function playWeaponAnimationSoundEffects(weaponName, slotName, animationTr
         -- Create a distinct Sound instance for every cue and parent it
         -- directly to Workspace as requested.
         local sound = Instance.new("Sound")
-        sound.Name = "AnimationSoundEffect"
+        sound.Name = weaponName
         sound.SoundId = soundId
         sound.Volume = 1
         sound.PlaybackSpeed = math.clamp(tonumber(effect.Speed) or 1, 0.05, 5)
