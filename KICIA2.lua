@@ -60401,6 +60401,38 @@ local skinModelAnimationHeading = skinEditSection:AddLabel({
 -- Each slot has one original asset ID and one replacement asset ID.
 local skinModelAnimationRows = {}
 local skinEditStatus
+
+-- Standalone first-person mesh replacement editor. Each original ID maps to
+-- one replacement ID and is applied to every matching mesh under
+-- workspace.ViewModels.FirstPerson.
+local meshReplaceHeading = skinEditSection:AddLabel({
+    Label = "FIRST-PERSON MESH REPLACER - replace every matching mesh ID",
+    TextColor = Color3.fromRGB(105, 190, 255),
+})
+local meshOriginalIdBox = skinEditSection:AddTextBox({
+    Label = "Original Mesh Asset ID",
+    Placeholder = "Original mesh ID (or rbxassetid://...)",
+})
+local meshReplacementIdBox = skinEditSection:AddTextBox({
+    Label = "Replacement Mesh Asset ID",
+    Placeholder = "Replacement mesh ID (or rbxassetid://...)",
+})
+local meshAddPairButton = skinEditSection:AddButton({
+    Label = "Add Mesh Replacement",
+    Variant = "primary",
+})
+local meshApplyAllButton = skinEditSection:AddButton({
+    Label = "Reapply All Mesh Replacements",
+})
+local meshClearAllButton = skinEditSection:AddButton({
+    Label = "Clear All Mesh Replacements",
+    Confirm = true,
+})
+local meshReplaceStatus = skinEditSection:AddLabel({
+    Label = "No mesh replacements loaded.",
+    TextColor = Color3.fromRGB(105, 190, 255),
+})
+local meshReplacementRows = {}
 local skinAnimationPresetSlots = {
     "Equip",
     "Idle",
@@ -61175,6 +61207,268 @@ local function normalizeModelAnimationId(value)
         or value:match("(%d+)")
     return digits and ("rbxassetid://" .. digits) or nil
 end
+
+-- First-person mesh replacer -------------------------------------------------
+-- Intentionally scans only workspace.ViewModels.FirstPerson, including all
+-- descendants, so third-person characters/world meshes remain untouched.
+local meshReplacementSavePath = "kiciahook/rivals_v3/cosmetics/states/mesh_replacements.json"
+local meshReplacementPairs = getgenv().KiciaFirstPersonMeshReplacements
+if type(meshReplacementPairs) ~= "table" then
+    meshReplacementPairs = {}
+    getgenv().KiciaFirstPersonMeshReplacements = meshReplacementPairs
+end
+
+local function normalizeMeshAssetId(value)
+    value = tostring(value or ""):match("^%s*(.-)%s*$")
+    if value == "" then return nil end
+    local digits = value:match("rbxassetid://(%d+)")
+        or value:match("[?&]id=(%d+)")
+        or value:match("^(%d+)$")
+    return digits and ("rbxassetid://" .. digits) or nil
+end
+
+local function ensureMeshReplacementFolder()
+    local makefolder = K.fn("makefolder")
+    local isfolder = K.fn("isfolder")
+    if not makefolder then return false end
+    for _, folder in ipairs({
+        "kiciahook", "kiciahook/rivals_v3",
+        "kiciahook/rivals_v3/cosmetics",
+        "kiciahook/rivals_v3/cosmetics/states",
+    }) do
+        local exists = false
+        if isfolder then pcall(function() exists = isfolder(folder) end) end
+        if not exists then pcall(makefolder, folder) end
+    end
+    return true
+end
+
+local function saveMeshReplacementPairs()
+    local writefile = K.fn("writefile")
+    if not writefile then return false, "writefile is unavailable." end
+    ensureMeshReplacementFolder()
+    local okEncode, encoded = pcall(function()
+        return _HttpService:JSONEncode(meshReplacementPairs)
+    end)
+    if not okEncode then return false, "Could not encode mesh replacement list." end
+    local okWrite, err = pcall(writefile, meshReplacementSavePath, encoded)
+    if not okWrite then return false, tostring(err) end
+    return true
+end
+
+local function loadMeshReplacementPairs()
+    local readfile, isfile = K.fn("readfile"), K.fn("isfile")
+    if not readfile or not isfile then return end
+    local exists = false
+    if not pcall(function() exists = isfile(meshReplacementSavePath) end) or not exists then
+        return
+    end
+    local okRead, contents = pcall(readfile, meshReplacementSavePath)
+    if not okRead or type(contents) ~= "string" then return end
+    local okDecode, decoded = pcall(function() return _HttpService:JSONDecode(contents) end)
+    if not okDecode or type(decoded) ~= "table" then return end
+
+    local cleaned = {}
+    for _, pair in ipairs(decoded) do
+        if type(pair) == "table" then
+            local originalId = normalizeMeshAssetId(pair.OriginalId)
+            local replacementId = normalizeMeshAssetId(pair.ReplacementId)
+            if originalId and replacementId and originalId ~= replacementId then
+                cleaned[#cleaned + 1] = {
+                    OriginalId = originalId,
+                    ReplacementId = replacementId,
+                }
+            end
+        end
+    end
+    meshReplacementPairs = cleaned
+    getgenv().KiciaFirstPersonMeshReplacements = meshReplacementPairs
+end
+
+local function getFirstPersonMeshRoot()
+    local viewModels = workspace:FindFirstChild("ViewModels")
+    return viewModels and viewModels:FindFirstChild("FirstPerson") or nil
+end
+
+local function applyMeshReplacementToObject(object, replacementMap)
+    if not object or not object.Parent then return false end
+
+    if object:IsA("SpecialMesh") then
+        local currentId
+        pcall(function() currentId = normalizeMeshAssetId(object.MeshId) end)
+        local replacementId = currentId and replacementMap[currentId]
+        if replacementId then
+            local ok = pcall(function() object.MeshId = replacementId end)
+            return ok
+        end
+    elseif object:IsA("MeshPart") then
+        local currentId
+        pcall(function() currentId = normalizeMeshAssetId(object.MeshId) end)
+        local replacementId = currentId and replacementMap[currentId]
+        if replacementId then
+            -- MeshPart.MeshId is protected/read-only in some Roblox builds.
+            -- Attempt the normal property write safely; SpecialMesh meshes
+            -- and any writable MeshPart IDs are still replaced.
+            local ok = pcall(function() object.MeshId = replacementId end)
+            if not ok then
+                local sethiddenproperty = K.fn("sethiddenproperty")
+                if sethiddenproperty then
+                    ok = pcall(sethiddenproperty, object, "MeshId", replacementId)
+                end
+            end
+            return ok == true
+        end
+    end
+    return false
+end
+
+local function applyAllFirstPersonMeshReplacements()
+    local root = getFirstPersonMeshRoot()
+    if not root then
+        return 0, 0, "workspace.ViewModels.FirstPerson was not found."
+    end
+
+    local replacementMap = {}
+    for _, pair in ipairs(meshReplacementPairs) do
+        if type(pair) == "table" then
+            local originalId = normalizeMeshAssetId(pair.OriginalId)
+            local replacementId = normalizeMeshAssetId(pair.ReplacementId)
+            if originalId and replacementId then
+                replacementMap[originalId] = replacementId
+            end
+        end
+    end
+
+    local matched, replaced = 0, 0
+    for _, object in ipairs(root:GetDescendants()) do
+        local meshId
+        if object:IsA("SpecialMesh") then
+            pcall(function() meshId = normalizeMeshAssetId(object.MeshId) end)
+        elseif object:IsA("MeshPart") then
+            pcall(function() meshId = normalizeMeshAssetId(object.MeshId) end)
+        end
+        if meshId and replacementMap[meshId] then
+            matched = matched + 1
+            if applyMeshReplacementToObject(object, replacementMap) then
+                replaced = replaced + 1
+            end
+        end
+    end
+    return matched, replaced
+end
+
+local function refreshMeshReplacementRows()
+    for _, row in ipairs(meshReplacementRows) do
+        pcall(function() row.Label:SetVisible(false) end)
+        pcall(function() row.Remove:SetVisible(false) end)
+    end
+    table.clear(meshReplacementRows)
+
+    for index, pair in ipairs(meshReplacementPairs) do
+        local pairReference = pair
+        local rowLabel = skinEditSection:AddLabel({
+            Label = string.format("%d. %s  →  %s", index, pair.OriginalId, pair.ReplacementId),
+        })
+        local row = { Label = rowLabel }
+        row.Remove = skinEditSection:AddButton({ Label = "Remove Mesh Pair " .. index })
+        row.Remove:OnClick(function()
+            for pairIndex, existingPair in ipairs(meshReplacementPairs) do
+                if existingPair == pairReference then
+                    table.remove(meshReplacementPairs, pairIndex)
+                    break
+                end
+            end
+            saveMeshReplacementPairs()
+            refreshMeshReplacementRows()
+            local matched, replaced, message = applyAllFirstPersonMeshReplacements()
+            meshReplaceStatus:SetLabel(string.format(
+                "Removed pair. Current scan: %d matched, %d replaced. %s",
+                matched, replaced, message or ""
+            ))
+        end)
+        table.insert(meshReplacementRows, row)
+    end
+
+    if #meshReplacementPairs == 0 then
+        meshReplaceStatus:SetLabel("No mesh replacements configured.")
+    end
+end
+
+loadMeshReplacementPairs()
+
+meshAddPairButton:OnClick(function()
+    local originalId = normalizeMeshAssetId(meshOriginalIdBox.Value)
+    local replacementId = normalizeMeshAssetId(meshReplacementIdBox.Value)
+    if not originalId or not replacementId then
+        meshReplaceStatus:SetLabel("Enter valid numeric original and replacement mesh IDs.")
+        return
+    end
+    if originalId == replacementId then
+        meshReplaceStatus:SetLabel("Original and replacement mesh IDs must be different.")
+        return
+    end
+
+    for _, pair in ipairs(meshReplacementPairs) do
+        if pair.OriginalId == originalId then
+            pair.ReplacementId = replacementId
+            local saved, saveError = saveMeshReplacementPairs()
+            refreshMeshReplacementRows()
+            local matched, replaced, message = applyAllFirstPersonMeshReplacements()
+            meshReplaceStatus:SetLabel(string.format(
+                "Updated pair. Scan: %d matched, %d replaced. %s",
+                matched, replaced, saved and "" or tostring(saveError or message or "")
+            ))
+            return
+        end
+    end
+
+    table.insert(meshReplacementPairs, {
+        OriginalId = originalId,
+        ReplacementId = replacementId,
+    })
+    local saved, saveError = saveMeshReplacementPairs()
+    refreshMeshReplacementRows()
+    local matched, replaced, message = applyAllFirstPersonMeshReplacements()
+    meshReplaceStatus:SetLabel(string.format(
+        "Added pair. Scan: %d matched, %d replaced. %s",
+        matched, replaced, saved and "" or tostring(saveError or message or "")
+    ))
+end)
+
+meshApplyAllButton:OnClick(function()
+    local matched, replaced, message = applyAllFirstPersonMeshReplacements()
+    meshReplaceStatus:SetLabel(string.format(
+        "Mesh scan complete: %d matching mesh(es), %d replaced. %s",
+        matched, replaced, message or ""
+    ))
+end)
+
+meshClearAllButton:OnClick(function()
+    table.clear(meshReplacementPairs)
+    getgenv().KiciaFirstPersonMeshReplacements = meshReplacementPairs
+    local saved, saveError = saveMeshReplacementPairs()
+    refreshMeshReplacementRows()
+    meshReplaceStatus:SetLabel(saved and "Cleared all mesh replacement pairs." or
+        ("Cleared for this session; save failed: " .. tostring(saveError)))
+end)
+
+refreshMeshReplacementRows()
+
+-- Re-scan as the first-person weapon viewmodel streams in or changes. The
+-- scan is scoped strictly to ViewModels.FirstPerson and uses the active pairs.
+task.spawn(function()
+    while true do
+        if #meshReplacementPairs > 0 then
+            local root = getFirstPersonMeshRoot()
+            if root then
+                applyAllFirstPersonMeshReplacements()
+            end
+        end
+        task.wait(0.35)
+    end
+end)
+
+-- End first-person mesh replacer --------------------------------------------
 
 local function normalizeWeaponModelName(value)
     return tostring(value or ""):lower():gsub("[^%w]", "")
