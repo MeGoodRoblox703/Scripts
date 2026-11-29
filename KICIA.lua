@@ -60882,13 +60882,24 @@ local function getSkinModelAnimationReplacement(animationId, animationObject)
                         "weapon-context-match:", tostring(weaponContextMatch),
                         "icon-object:", matchedImageObject and matchedImageObject:GetFullName() or "none")
 
-                    for _, pair in ipairs(entry.ModelAnimations) do
+                    for pairIndex, pair in ipairs(entry.ModelAnimations) do
                         local originalId = normalizeModelAnimationId(pair.OriginalId)
                         local replacementId = normalizeModelAnimationId(pair.ReplacementId)
-                        print("[Kicia][AnimDebug] Configured pair:", tostring(pair.OriginalId), "=>", tostring(pair.ReplacementId),
-                            "| normalized:", tostring(originalId), "=>", tostring(replacementId),
-                            "| source-match:", tostring(originalId == normalized))
-                        if originalId == normalized and replacementId then
+                        local sourceMatches = originalId ~= nil and originalId == normalized
+                        print("[Kicia][AnimDebug] Pair diagnostic:",
+                            "weapon:", tostring(weaponName),
+                            "skin:", tostring(originalSkinName),
+                            "pair-index:", tostring(pairIndex),
+                            "detected-raw:", tostring(animationId),
+                            "detected-normalized:", tostring(normalized),
+                            "source-raw:", tostring(pair.OriginalId),
+                            "source-normalized:", tostring(originalId),
+                            "replacement-raw:", tostring(pair.ReplacementId),
+                            "replacement-normalized:", tostring(replacementId),
+                            "source-match:", tostring(sourceMatches),
+                            "equipped-match:", tostring(detected),
+                            "weapon-context-match:", tostring(weaponContextMatch))
+                        if sourceMatches and replacementId then
                             if detected then
                                 print("[Kicia] Equipped skin animation match: " .. weaponName .. " / " .. originalSkinName)
                                 print("[Kicia] Animation replaced: " .. originalId .. " -> " .. replacementId)
@@ -60929,6 +60940,9 @@ end
 -- No cloned Animation objects are created.
 local _skinAnimHookInstalled = getgenv().KiciaSkinModelAnimationHookInstalledV6 == true
 local _skinAnimOldNamecall
+if _skinAnimHookInstalled then
+    print("[Kicia][AnimScan] V6 hook flag is already set in this executor session; restart the executor/game before testing a changed hook build.")
+end
 
 if not _skinAnimHookInstalled then
     local hookmeta = K.fn("hookmetamethod")
@@ -60944,6 +60958,8 @@ if not _skinAnimHookInstalled then
                     return _skinAnimOldNamecall(self, ...)
                 end
 
+                print("[Kicia][AnimScan] LoadAnimation intercepted; receiver:",
+                    tostring(self), "argument-count:", tostring(select("#", ...)))
                 local args = table.pack(...)
                 local animationObject = args[1]
                 if typeof(animationObject) == "Instance" then
