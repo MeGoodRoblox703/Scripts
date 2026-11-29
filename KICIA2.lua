@@ -59941,6 +59941,7 @@ local function saveSkinVisualOverrides()
                                     Slot = type(pair.Slot) == "string" and pair.Slot or "",
                                     OriginalId = pair.OriginalId,
                                     ReplacementId = pair.ReplacementId,
+                                    Speed = math.clamp(tonumber(pair.Speed) or 1, 0.1, 5),
                                 })
                             end
                         end
@@ -60018,6 +60019,7 @@ local function loadSkinVisualOverrides()
                                     Slot = type(pair.Slot) == "string" and pair.Slot or "",
                                     OriginalId = pair.OriginalId,
                                     ReplacementId = pair.ReplacementId,
+                                    Speed = math.clamp(tonumber(pair.Speed) or 1, 0.1, 5),
                                 })
                             end
                         end
@@ -60449,18 +60451,24 @@ local skinAnimationPresetSlots = {
     "Reload Empty",
 }
 for _, slotName in ipairs(skinAnimationPresetSlots) do
+    local slotDisplayName = slotName == "Sprint" and "Run / Sprint" or slotName
     local originalBox = skinEditSection:AddTextBox({
-        Label = slotName .. " - Original Animation ID",
+        Label = slotDisplayName .. " - Original Animation ID",
         Placeholder = "Original " .. string.lower(slotName) .. " animation asset ID",
     })
     local replacementBox = skinEditSection:AddTextBox({
-        Label = slotName .. " - Replacement Animation ID",
+        Label = slotDisplayName .. " - Replacement Animation ID",
         Placeholder = "Replacement " .. string.lower(slotName) .. " animation asset ID",
+    })
+    local speedBox = skinEditSection:AddTextBox({
+        Label = slotDisplayName .. " - Playback Speed (0.1 - 5)",
+        Placeholder = "1 = normal, 0.5 = half speed, 2 = double speed",
     })
     table.insert(skinModelAnimationRows, {
         Slot = slotName,
         Original = originalBox,
         Replacement = replacementBox,
+        Speed = speedBox,
     })
 end
 
@@ -60736,11 +60744,17 @@ local function applyCurrentSkinEdit()
     for rowIndex, row in ipairs(skinModelAnimationRows) do
         local originalRaw = tostring(row.Original.Value or ""):match("^%s*(.-)%s*$")
         local replacementRaw = tostring(row.Replacement.Value or ""):match("^%s*(.-)%s*$")
+        local rawSlotSpeed = tostring(row.Speed and row.Speed.Value or "1"):match("^%s*(.-)%s*$")
         if originalRaw ~= "" or replacementRaw ~= "" then
             local originalId = normalizeSkinImage(originalRaw)
             local replacementId = normalizeSkinImage(replacementRaw)
+            local slotSpeed = tonumber(rawSlotSpeed) or 1
             if not originalId or not replacementId then
                 skinEditStatus:SetLabel(row.Slot .. " needs valid numeric original AND replacement animation asset IDs.")
+                return
+            end
+            if slotSpeed < 0.1 or slotSpeed > 5 then
+                skinEditStatus:SetLabel(row.Slot .. " speed must be between 0.1 and 5.")
                 return
             end
             if seenOriginalAnimations[originalId] then
@@ -60753,7 +60767,12 @@ local function applyCurrentSkinEdit()
             end
             seenOriginalAnimations[originalId] = true
             seenReplacementAnimations[replacementId] = true
-            table.insert(modelAnimations, { Slot = row.Slot, OriginalId = originalId, ReplacementId = replacementId })
+            table.insert(modelAnimations, {
+                Slot = row.Slot,
+                OriginalId = originalId,
+                ReplacementId = replacementId,
+                Speed = slotSpeed,
+            })
         end
     end
 
@@ -62027,7 +62046,7 @@ local function getWeaponAnimationReplacement(weaponName, animationId)
     if not normalized then return nil end
 
     local function collect(weaponSkins)
-        local foundId, foundSlot, ambiguous = nil, nil, false
+        local foundId, foundSlot, foundSpeed, ambiguous = nil, nil, nil, false
         if type(weaponSkins) ~= "table" then return nil, false end
         for _, entry in pairs(weaponSkins) do
             if type(entry) == "table" and type(entry.ModelAnimations) == "table" then
@@ -62036,35 +62055,38 @@ local function getWeaponAnimationReplacement(weaponName, animationId)
                     local replacementId = normalizeModelAnimationId(pair.ReplacementId)
                     if originalId == normalized and replacementId then
                         local slot = type(pair.Slot) == "string" and pair.Slot or ""
-                        if foundId and (foundId ~= replacementId or foundSlot ~= slot) then
+                        local configuredSpeed = math.clamp(tonumber(pair.Speed) or 1, 0.1, 5)
+                        if foundId and (foundId ~= replacementId or foundSlot ~= slot
+                            or foundSpeed ~= configuredSpeed) then
                             ambiguous = true
                         else
-                            foundId, foundSlot = replacementId, slot
+                            foundId, foundSlot, foundSpeed = replacementId, slot, configuredSpeed
                         end
                     end
                 end
             end
         end
-        if ambiguous then return nil, true, nil end
-        return foundId, false, foundSlot
+        if ambiguous then return nil, true, nil, nil end
+        return foundId, false, foundSlot, foundSpeed
     end
 
     if weaponName then
-        local replacement, ambiguous, slot = collect(skinVisualOverrides[weaponName])
+        local replacement, ambiguous, slot, configuredSpeed = collect(skinVisualOverrides[weaponName])
         if ambiguous then return nil end
-        if replacement then return replacement, slot end
+        if replacement then return replacement, slot, configuredSpeed end
     end
 
-    local uniqueReplacement, uniqueSlot, found = nil, nil, false
+    local uniqueReplacement, uniqueSlot, uniqueSpeed, found = nil, nil, nil, false
     for _, weaponSkins in pairs(skinVisualOverrides) do
-        local replacement, ambiguous, slot = collect(weaponSkins)
+        local replacement, ambiguous, slot, configuredSpeed = collect(weaponSkins)
         if ambiguous then return nil end
         if replacement then
-            if found and (replacement ~= uniqueReplacement or slot ~= uniqueSlot) then return nil end
-            uniqueReplacement, uniqueSlot, found = replacement, slot, true
+            if found and (replacement ~= uniqueReplacement or slot ~= uniqueSlot
+                or configuredSpeed ~= uniqueSpeed) then return nil end
+            uniqueReplacement, uniqueSlot, uniqueSpeed, found = replacement, slot, configuredSpeed, true
         end
     end
-    return found and uniqueReplacement or nil, found and uniqueSlot or nil
+    return found and uniqueReplacement or nil, found and uniqueSlot or nil, found and uniqueSpeed or nil
 end
 
 local replacementAnimationCache = {}
@@ -62392,7 +62414,7 @@ end
 
 local function getWeaponSlotReplacement(weaponName, wantedSlot)
     local function collect(weaponSkins)
-        local foundId = nil
+        local foundId, foundSpeed = nil, nil
         if type(weaponSkins) ~= "table" then return nil, false end
         for _, entry in pairs(weaponSkins) do
             if type(entry) == "table" and type(entry.ModelAnimations) == "table" then
@@ -62400,34 +62422,38 @@ local function getWeaponSlotReplacement(weaponName, wantedSlot)
                     if pair.Slot == wantedSlot then
                         local replacementId = normalizeModelAnimationId(pair.ReplacementId)
                         if replacementId then
-                            if foundId and foundId ~= replacementId then return nil, true end
-                            foundId = replacementId
+                            local configuredSpeed = math.clamp(tonumber(pair.Speed) or 1, 0.1, 5)
+                            if foundId and (foundId ~= replacementId or foundSpeed ~= configuredSpeed) then
+                                return nil, true
+                            end
+                            foundId, foundSpeed = replacementId, configuredSpeed
                         end
                     end
                 end
             end
         end
-        return foundId, false
+        return foundId, false, foundSpeed
     end
 
     if weaponName then
-        local id, ambiguous = collect(skinVisualOverrides[weaponName])
+        local id, ambiguous, configuredSpeed = collect(skinVisualOverrides[weaponName])
         if ambiguous then return nil end
-        if id then return id end
+        if id then return id, configuredSpeed end
     end
 
-    local uniqueId = nil
+    local uniqueId, uniqueSpeed = nil, nil
     for _, weaponSkins in pairs(skinVisualOverrides) do
-        local id, ambiguous = collect(weaponSkins)
-        if ambiguous or (id and uniqueId and id ~= uniqueId) then return nil end
-        if id then uniqueId = id end
+        local id, ambiguous, configuredSpeed = collect(weaponSkins)
+        if ambiguous or (id and uniqueId and (id ~= uniqueId or configuredSpeed ~= uniqueSpeed)) then return nil end
+        if id then uniqueId, uniqueSpeed = id, configuredSpeed end
     end
-    return uniqueId
+    return uniqueId, uniqueSpeed
 end
 
 local function playIdleReplacementIfClear(animator, weaponName, priority)
-    local idleId = getWeaponSlotReplacement(weaponName, "Idle")
+    local idleId, idleSpeed = getWeaponSlotReplacement(weaponName, "Idle")
     if not idleId then return end
+    idleSpeed = math.clamp(tonumber(idleSpeed) or 1, 0.1, 5)
 
     local tracks = activeReplacementTracks[animator]
     if tracks then
@@ -62459,7 +62485,7 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
             if next(current) == nil then activeReplacementTracks[animator] = nil end
         end
     end)
-    idleTrack:Play(0.1)
+    idleTrack:Play(0.1, 1, idleSpeed)
 end
 
 local function watchWeaponAnimator(animator, firstPerson)
@@ -62523,7 +62549,8 @@ local function watchWeaponAnimator(animator, firstPerson)
         local sourceAnimation = track.Animation
         if not sourceAnimation then return end
         local weaponName, skinName, soundViewModel, skinDisplayName = getWeaponNameForAnimator(animator, firstPerson)
-        local replacementId, replacementSlot = getWeaponAnimationReplacement(weaponName, sourceAnimation.AnimationId)
+        local replacementId, replacementSlot, configuredAnimationSpeed =
+            getWeaponAnimationReplacement(weaponName, sourceAnimation.AnimationId)
         if not replacementId then return end
 
         -- A sprint replacement is valid only while the local player is
@@ -62564,7 +62591,7 @@ local function watchWeaponAnimator(animator, firstPerson)
 
         local priority = track.Priority
         local looped = track.Looped
-        local speed = track.Speed
+        local speed = track.Speed * math.clamp(tonumber(configuredAnimationSpeed) or 1, 0.1, 5)
         local baseSpeed = speed
         if replacementSlot == "Sprint" then
             local moving, airborne = getLocalPlayerMovementState()
