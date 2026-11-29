@@ -61375,7 +61375,8 @@ local function stopConflictingReplacementTracks(animator, incomingSlot)
     if incomingSlot == "Equip" or incomingSlot == "Shoot" or incomingSlot == "Reload" or incomingSlot == "Reload Empty" then
         stopAnimatorReplacementTracks(animator)
     elseif incomingSlot == "Idle" then
-        stopAnimatorReplacementTracks(animator, { Equip = true, Idle = true })
+        -- Idle is allowed to interrupt an active Shoot replacement.
+        stopAnimatorReplacementTracks(animator, { Equip = true, Idle = true, Shoot = true })
     elseif incomingSlot == "Sprint" then
         stopAnimatorReplacementTracks(animator, { Idle = true })
     elseif incomingSlot == "Inspect" then
@@ -61858,8 +61859,8 @@ local function watchWeaponAnimator(animator, firstPerson)
             existingTracks[sourceId] = nil
         end
 
-        -- Apply the requested priority rules while allowing unrelated
-        -- animation slots (for example Shoot) to coexist.
+        -- Idle may interrupt Shoot. The Idle slot's conflict rule below
+        -- stops the active Shoot replacement before the Idle replacement loads.
         stopConflictingReplacementTracks(animator, replacementSlot)
         local tracks = activeReplacementTracks[animator]
         if not tracks then
@@ -61902,9 +61903,10 @@ local function watchWeaponAnimator(animator, firstPerson)
                 if next(currentTracks) == nil then activeReplacementTracks[animator] = nil end
             end
 
-            -- Return to the configured idle after equip finishes or sprint ends,
-            -- but only when no other action replacement is still active.
-            if replacementSlot == "Equip" or replacementSlot == "Sprint" then
+            -- Return to the configured idle after Equip, Shoot, or Sprint
+            -- finishes, but only when no other action replacement is active.
+            if replacementSlot == "Equip" or replacementSlot == "Shoot"
+                or replacementSlot == "Sprint" then
                 task.defer(function()
                     playIdleReplacementIfClear(animator, weaponName, priority)
                 end)
