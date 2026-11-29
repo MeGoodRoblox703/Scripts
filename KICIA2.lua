@@ -61401,39 +61401,47 @@ local function getWeaponAnimationSoundEffects(weaponName, skinName, wantedSlot)
     return found
 end
 
-local function cleanupWeaponWorkspaceSounds(weaponName)
-    local weaponPrefix = tostring(weaponName or "") .. "|"
+local function cleanupWeaponWorkspaceSounds(soundKey)
+    local key = tostring(soundKey or "")
+    local isExactSoundKey = key:find("|", 1, true) ~= nil
+    local weaponPrefix = isExactSoundKey and key or (key .. "|")
 
-    -- Invalidate every per-skin delayed cue and destroy every tracked sound
-    -- belonging to this weapon. Playback keys are weaponName|skinName.
-    for key in pairs(weaponSoundGeneration) do
-        if key == tostring(weaponName or "") or key:sub(1, #weaponPrefix) == weaponPrefix then
-            weaponSoundGeneration[key] = (weaponSoundGeneration[key] or 0) + 1
+    -- Invalidate pending delayed cues for the exact skin key, or every skin
+    -- belonging to a weapon if a plain weapon name was supplied.
+    if isExactSoundKey then
+        weaponSoundGeneration[key] = (weaponSoundGeneration[key] or 0) + 1
+    else
+        for generationKey in pairs(weaponSoundGeneration) do
+            if generationKey == key or generationKey:sub(1, #weaponPrefix) == weaponPrefix then
+                weaponSoundGeneration[generationKey] = (weaponSoundGeneration[generationKey] or 0) + 1
+            end
+        end
+        local configuredSkins = skinVisualOverrides[key]
+        if type(configuredSkins) == "table" then
+            for skinKey in pairs(configuredSkins) do
+                local combinedKey = key .. "|" .. tostring(skinKey)
+                weaponSoundGeneration[combinedKey] = (weaponSoundGeneration[combinedKey] or 0) + 1
+            end
         end
     end
-    -- Also invalidate skin keys whose sounds are still waiting in task.delay
-    -- and therefore have not created an Instance or tracking-table entry yet.
-    local configuredSkins = skinVisualOverrides[weaponName]
-    if type(configuredSkins) == "table" then
-        for skinKey in pairs(configuredSkins) do
-            local combinedKey = tostring(weaponName or "") .. "|" .. tostring(skinKey)
-            weaponSoundGeneration[combinedKey] = (weaponSoundGeneration[combinedKey] or 0) + 1
-        end
-    end
-    for key, sounds in pairs(activeWeaponSounds) do
-        if key == tostring(weaponName or "") or key:sub(1, #weaponPrefix) == weaponPrefix then
+
+    -- Destroy tracked sounds using the same exact keys used during playback.
+    for activeKey, sounds in pairs(activeWeaponSounds) do
+        local shouldClean = isExactSoundKey
+            and activeKey == key
+            or (not isExactSoundKey and (activeKey == key or activeKey:sub(1, #weaponPrefix) == weaponPrefix))
+        if shouldClean then
             for sound in pairs(sounds) do
                 if sound then
                     pcall(function() sound:Stop() end)
                     pcall(function() sound:Destroy() end)
                 end
             end
-            activeWeaponSounds[key] = nil
+            activeWeaponSounds[activeKey] = nil
         end
     end
 
-    -- Also catch an instance that was parented before it could be registered
-    -- or whose local tracking table was already cleared.
+    -- Catch any matching Sound that escaped the tracking table.
     local roots = { workspace }
     local camera = workspace.CurrentCamera
     if camera and camera ~= workspace then
@@ -61444,9 +61452,16 @@ local function cleanupWeaponWorkspaceSounds(weaponName)
         for _, instance in ipairs(root:GetDescendants()) do
             if not seen[instance] then
                 seen[instance] = true
-                if instance:IsA("Sound") and instance:GetAttribute("AnimationSoundKey") == key then
-                    pcall(function() instance:Stop() end)
-                    pcall(function() instance:Destroy() end)
+                if instance:IsA("Sound") then
+                    local attributeKey = instance:GetAttribute("AnimationSoundKey")
+                    local matches = isExactSoundKey
+                        and attributeKey == key
+                        or (not isExactSoundKey and type(attributeKey) == "string"
+                            and (attributeKey == key or attributeKey:sub(1, #weaponPrefix) == weaponPrefix))
+                    if matches then
+                        pcall(function() instance:Stop() end)
+                        pcall(function() instance:Destroy() end)
+                    end
                 end
             end
         end
@@ -61467,12 +61482,35 @@ local function playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplay
     -- name. Do not rely on equip/ancestry events to decide whether it survives.
     local function soundSkinMatchesViewModel(sound)
         if not sound or not viewModel or not viewModel.Parent then return false end
+
+        -- Read the skin token from the Sound's name itself, rather than relying
+        -- only on a cached skin variable.
         local normalizedSoundName = normalizeWeaponModelName(sound.Name)
-        local normalizedSkinName = normalizeWeaponModelName(soundSkinName)
         local normalizedViewModelName = normalizeWeaponModelName(viewModel.Name)
-        return normalizedSkinName ~= ""
-            and normalizedSoundName:find(normalizedSkinName, 1, true) ~= nil
-            and normalizedViewModelName:find(normalizedSkinName, 1, true) ~= nil
+        local weaponSkins = skinVisualOverrides[weaponName]
+        local matchedSkinToken = nil
+        local longestMatch = 0
+
+        if type(weaponSkins) == "table" then
+            for skinKey, entry in pairs(weaponSkins) do
+                local candidates = { tostring(skinKey) }
+                if type(entry) == "table" and type(entry.Name) == "string" and entry.Name ~= "" then
+                    table.insert(candidates, entry.Name)
+                end
+                for _, candidate in ipairs(candidates) do
+                    local normalizedCandidate = normalizeWeaponModelName(candidate)
+                    if normalizedCandidate ~= ""
+                        and #normalizedCandidate > longestMatch
+                        and normalizedSoundName:find(normalizedCandidate, 1, true) then
+                        longestMatch = #normalizedCandidate
+                        matchedSkinToken = normalizedCandidate
+                    end
+                end
+            end
+        end
+
+        return matchedSkinToken ~= nil
+            and normalizedViewModelName:find(matchedSkinToken, 1, true) ~= nil
     end
 
     local generation = weaponSoundGeneration[weaponKey] or 0
