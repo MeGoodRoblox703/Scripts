@@ -61569,20 +61569,13 @@ end
 
 local function watchWeaponAnimator(animator, firstPerson)
     if watchedWeaponAnimators[animator] then return end
-
-    -- Do not permanently mark an Animator as watched until it is actually
-    -- inside a recognized weapon model. The camera/root scan can encounter
-    -- the Animator before the viewmodel has finished being parented.
-    local trackedWeaponName, trackedWeaponModel = getWeaponModelForAnimator(animator, firstPerson)
-    if not trackedWeaponName or not trackedWeaponModel or not firstPerson then return end
     watchedWeaponAnimators[animator] = true
-
-    -- Keep the exact model reference: once it is removed from the viewmodel,
-    -- looking up its name through Animator ancestry is no longer reliable.
-    local weaponActive = true
+    -- Cache the weapon identity while the animator is still inside its model;
+    -- once unequipped, its ancestry may already be gone when the event fires.
+    local trackedWeaponName, trackedWeaponModel = getWeaponModelForAnimator(animator, firstPerson)
 
     local function weaponIsStillEquipped()
-        if not weaponActive or not trackedWeaponModel.Parent or not firstPerson then return false end
+        if not trackedWeaponModel or not firstPerson then return false end
         local ok, result = pcall(function()
             return trackedWeaponModel:IsDescendantOf(firstPerson)
         end)
@@ -61590,8 +61583,6 @@ local function watchWeaponAnimator(animator, firstPerson)
     end
 
     local function handleWeaponUnequipped()
-        if not weaponActive then return end
-        weaponActive = false
         cleanupWeaponWorkspaceSounds(trackedWeaponName)
         stopAnimatorReplacementTracks(animator)
     end
@@ -61618,12 +61609,6 @@ local function watchWeaponAnimator(animator, firstPerson)
     end)
 
     animator.AnimationPlayed:Connect(function(track)
-        -- AnimationPlayed can arrive during the same frame as an unequip.
-        -- Never start replacement tracks or queue sound cues for a detached gun.
-        if not weaponIsStillEquipped() then
-            handleWeaponUnequipped()
-            return
-        end
         if allowedReplacementTracks[track] then
             -- This is one of our own replacement tracks. Leave other
             -- replacement tracks (such as the looping idle) running.
