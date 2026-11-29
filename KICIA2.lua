@@ -59886,11 +59886,31 @@ end
 -- Persistent local storage for the skin editor. Overrides are loaded on startup
 -- and written after every Apply / Reset, with a manual Save button as backup.
 local skinOverrideSavePath = "kiciahook/rivals_v3/cosmetics/states/skin_visual_overrides.json"
+local function ensureSkinOverrideFolder()
+    local makefolder = K.fn("makefolder")
+    local isfolder = K.fn("isfolder")
+    if not makefolder then return false, "This executor does not provide makefolder." end
+    for _, folder in ipairs({ "kiciahook", "kiciahook/rivals_v3", "kiciahook/rivals_v3/cosmetics", "kiciahook/rivals_v3/cosmetics/states" }) do
+        local exists = false
+        if isfolder then pcall(function() exists = isfolder(folder) end) end
+        if not exists then
+            local ok = pcall(makefolder, folder)
+            if not ok and isfolder then
+                local checkOk, nowExists = pcall(isfolder, folder)
+                if not checkOk or not nowExists then return false, "Could not create folder: " .. folder end
+            end
+        end
+    end
+    return true
+end
+
 local function saveSkinVisualOverrides()
     local writefile = K.fn("writefile")
     if not writefile then
         return false, "This executor does not provide writefile."
     end
+    local foldersReady, folderError = ensureSkinOverrideFolder()
+    if not foldersReady then return false, folderError end
 
     local payload = {}
     for weaponName, skins in pairs(skinVisualOverrides) do
@@ -60630,7 +60650,14 @@ local function applyCurrentSkinEdit()
     entry.AnimationMode = rawAnimationMode
     entry.AnimationSpeed = animationSpeed
     entry.Image = image
-    entry.ModelAnimations = modelAnimations
+    -- Empty animation boxes mean "leave the saved animation mappings alone".
+    -- This prevents a name/icon-only edit followed by Save from wiping the
+    -- previously configured Equip/Idle/Sprint/Shoot/Inspect/Reload mappings.
+    if #modelAnimations > 0 then
+        entry.ModelAnimations = modelAnimations
+    elseif type(entry.ModelAnimations) ~= "table" then
+        entry.ModelAnimations = nil
+    end
     if entry.Name == nil and entry.Image == nil and entry.AnimationMode == "None"
         and #extraImages == 0 and #modelAnimations == 0 and entry.OriginalImage == nil and entry.OriginalImage2 == nil then
         skinVisualOverrides[weaponName][originalName] = nil
@@ -61123,12 +61150,84 @@ local function stopConflictingReplacementTracks(animator, incomingSlot)
     if incomingSlot == "Equip" or incomingSlot == "Shoot" or incomingSlot == "Reload" or incomingSlot == "Reload Empty" then
         stopAnimatorReplacementTracks(animator)
     elseif incomingSlot == "Idle" then
-        stopAnimatorReplacementTracks(animator, { Equip = true })
+        stopAnimatorReplacementTracks(animator, { Equip = true, Idle = true })
     elseif incomingSlot == "Sprint" then
         stopAnimatorReplacementTracks(animator, { Idle = true })
     elseif incomingSlot == "Inspect" then
         stopAnimatorReplacementTracks(animator, { Sprint = true, Idle = true })
     end
+end
+
+local function getWeaponSlotReplacement(weaponName, wantedSlot)
+    local function collect(weaponSkins)
+        local foundId = nil
+        if type(weaponSkins) ~= "table" then return nil, false end
+        for _, entry in pairs(weaponSkins) do
+            if type(entry) == "table" and type(entry.ModelAnimations) == "table" then
+                for _, pair in ipairs(entry.ModelAnimations) do
+                    if pair.Slot == wantedSlot then
+                        local replacementId = normalizeModelAnimationId(pair.ReplacementId)
+                        if replacementId then
+                            if foundId and foundId ~= replacementId then return nil, true end
+                            foundId = replacementId
+                        end
+                    end
+                end
+            end
+        end
+        return foundId, false
+    end
+
+    if weaponName then
+        local id, ambiguous = collect(skinVisualOverrides[weaponName])
+        if ambiguous then return nil end
+        if id then return id end
+    end
+
+    local uniqueId = nil
+    for _, weaponSkins in pairs(skinVisualOverrides) do
+        local id, ambiguous = collect(weaponSkins)
+        if ambiguous or (id and uniqueId and id ~= uniqueId) then return nil end
+        if id then uniqueId = id end
+    end
+    return uniqueId
+end
+
+local function playIdleReplacementIfClear(animator, weaponName, priority)
+    local idleId = getWeaponSlotReplacement(weaponName, "Idle")
+    if not idleId then return end
+
+    local tracks = activeReplacementTracks[animator]
+    if tracks then
+        for _, record in pairs(tracks) do
+            local slot = type(record) == "table" and record.Slot or ""
+            if slot ~= "Idle" then return end
+        end
+        -- An idle is already active; do not stack another copy.
+        for _, record in pairs(tracks) do
+            if (type(record) == "table" and record.Slot == "Idle") then return end
+        end
+    end
+
+    local ok, idleTrack = pcall(function()
+        return animator:LoadAnimation(getReplacementAnimation(idleId))
+    end)
+    if not ok or not idleTrack then return end
+
+    allowedReplacementTracks[idleTrack] = true
+    idleTrack.Priority = priority or Enum.AnimationPriority.Idle
+    idleTrack.Looped = true
+    local sourceKey = "__auto_idle"
+    if not activeReplacementTracks[animator] then activeReplacementTracks[animator] = {} end
+    activeReplacementTracks[animator][sourceKey] = { Track = idleTrack, Slot = "Idle" }
+    idleTrack.Stopped:Connect(function()
+        local current = activeReplacementTracks[animator]
+        if current and current[sourceKey] and current[sourceKey].Track == idleTrack then
+            current[sourceKey] = nil
+            if next(current) == nil then activeReplacementTracks[animator] = nil end
+        end
+    end)
+    idleTrack:Play(0.1)
 end
 
 local function watchWeaponAnimator(animator, firstPerson)
@@ -61190,6 +61289,15 @@ local function watchWeaponAnimator(animator, firstPerson)
             local currentRecord = currentTracks and currentTracks[sourceId]
             if currentRecord and (currentRecord == replacementTrack or currentRecord.Track == replacementTrack) then
                 currentTracks[sourceId] = nil
+                if next(currentTracks) == nil then activeReplacementTracks[animator] = nil end
+            end
+
+            -- Return to the configured idle after equip finishes or sprint ends,
+            -- but only when no other action replacement is still active.
+            if replacementSlot == "Equip" or replacementSlot == "Sprint" then
+                task.defer(function()
+                    playIdleReplacementIfClear(animator, weaponName, priority)
+                end)
             end
         end)
         replacementTrack.Priority = priority
