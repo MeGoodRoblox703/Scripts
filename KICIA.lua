@@ -60749,43 +60749,50 @@ local function getSkinModelAnimationReplacement(animationId)
 
     if not playerGui then return nil end
 
-    -- Find the modified icon currently displayed in an equipped
-    -- weapon/HUD slot. Ignore ordinary skin catalog entries.
+    -- Identify the skin in an equipped weapon/HUD slot. A custom icon is
+    -- optional: animation-only overrides must work too, so also recognize the
+    -- skin's saved original catalog images.
     local function isEquippedWeaponImage(object, entry)
         if not object:IsA("ImageLabel")
             and not object:IsA("ImageButton") then
             return false
         end
 
-        if not entry.Image or object.Image ~= entry.Image then
-            return false
+        local currentImage = tostring(object.Image or "")
+        local imageMatches = entry.Image ~= nil
+            and currentImage == tostring(entry.Image)
+
+        if not imageMatches then
+            local originalImages = {
+                tostring(entry.OriginalImage or ""),
+                tostring(entry.OriginalImage2 or ""),
+            }
+            for _, imageId in ipairs(originalImages) do
+                if imageId ~= "" and currentImage == imageId then
+                    imageMatches = true
+                    break
+                end
+            end
+            if not imageMatches and type(entry.AdditionalOriginalImages) == "table" then
+                imageMatches = table.find(entry.AdditionalOriginalImages, currentImage) ~= nil
+            end
         end
 
-        local original = skinUiOriginals[object]
-
-        -- Confirms this image was changed by our skin replacement system.
-        if not original or original.AppliedImage ~= entry.Image then
-            return false
-        end
+        if not imageMatches then return false end
 
         local cursor = object
-
         for _ = 1, 7 do
             if not cursor then break end
-
             local name = string.lower(cursor.Name)
-
-            if name:find("equipped")
-                or name:find("weapon")
-                or name:find("hotbar")
-                or name:find("slot")
-                or name:find("hud") then
+            if name:find("equipped", 1, true)
+                or name:find("weapon", 1, true)
+                or name:find("hotbar", 1, true)
+                or name:find("slot", 1, true)
+                or name:find("hud", 1, true) then
                 return true
             end
-
             cursor = cursor.Parent
         end
-
         return false
     end
 
@@ -60794,7 +60801,7 @@ local function getSkinModelAnimationReplacement(animationId)
             for originalSkinName, entry in pairs(skins) do
                 if type(entry) == "table"
                     and type(entry.ModelAnimations) == "table"
-                    and entry.Image then
+                    and #entry.ModelAnimations > 0 then
 
                     local detected = false
 
