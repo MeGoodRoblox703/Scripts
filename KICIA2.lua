@@ -59945,6 +59945,21 @@ local function saveSkinVisualOverrides()
                             end
                         end
                     end
+                    if type(entry.SoundEffects) == "table" then
+                        clean.SoundEffects = {}
+                        for _, effect in ipairs(entry.SoundEffects) do
+                            if type(effect) == "table" and type(effect.SoundId) == "string"
+                                and effect.SoundId ~= "" and type(effect.Slot) == "string" then
+                                table.insert(clean.SoundEffects, {
+                                    Slot = effect.Slot,
+                                    SoundId = effect.SoundId,
+                                    Time = math.max(0, tonumber(effect.Time) or 0),
+                                    Speed = math.clamp(tonumber(effect.Speed) or 1, 0.05, 5),
+                                    Pitch = math.clamp(tonumber(effect.Pitch) or 1, 0.5, 2),
+                                })
+                            end
+                        end
+                    end
                     if next(clean) ~= nil then cleanSkins[originalName] = clean end
                 end
             end
@@ -60003,6 +60018,21 @@ local function loadSkinVisualOverrides()
                                     Slot = type(pair.Slot) == "string" and pair.Slot or "",
                                     OriginalId = pair.OriginalId,
                                     ReplacementId = pair.ReplacementId,
+                                })
+                            end
+                        end
+                    end
+                    if type(entry.SoundEffects) == "table" then
+                        clean.SoundEffects = {}
+                        for _, effect in ipairs(entry.SoundEffects) do
+                            if type(effect) == "table" and type(effect.SoundId) == "string"
+                                and effect.SoundId ~= "" and type(effect.Slot) == "string" then
+                                table.insert(clean.SoundEffects, {
+                                    Slot = effect.Slot,
+                                    SoundId = effect.SoundId,
+                                    Time = math.max(0, tonumber(effect.Time) or 0),
+                                    Speed = math.clamp(tonumber(effect.Speed) or 1, 0.05, 5),
+                                    Pitch = math.clamp(tonumber(effect.Pitch) or 1, 0.5, 2),
                                 })
                             end
                         end
@@ -60396,6 +60426,75 @@ for _, slotName in ipairs(skinAnimationPresetSlots) do
     })
 end
 
+-- Sound effects can be added without a fixed limit. Each row is attached to
+-- one named animation slot and stores its own sound ID, trigger time, speed,
+-- and pitch multiplier.
+local skinAnimationSoundRows = {}
+local skinAnimationSoundHeading = skinEditSection:AddLabel({
+    Label = "ANIMATION SOUND EFFECTS - add as many timed sounds as you need",
+    TextColor = Color3.fromRGB(105, 190, 255),
+})
+
+local function addSkinAnimationSoundRow(defaults)
+    defaults = type(defaults) == "table" and defaults or {}
+    local slotBox = skinEditSection:AddDropdown({
+        Label = "Sound Effect - Animation",
+        Options = skinAnimationPresetSlots,
+        CloseOnSelect = true,
+    })
+    local soundIdBox = skinEditSection:AddTextBox({
+        Label = "Sound Effect - Sound ID",
+        Placeholder = "Sound asset ID",
+    })
+    local timeBox = skinEditSection:AddTextBox({
+        Label = "Sound Effect - Time (seconds)",
+        Placeholder = "0.5",
+    })
+    local speedBox = skinEditSection:AddTextBox({
+        Label = "Sound Effect - Speed",
+        Placeholder = "1",
+    })
+    local pitchBox = skinEditSection:AddTextBox({
+        Label = "Sound Effect - Pitch",
+        Placeholder = "1",
+    })
+    local row = {
+        Slot = slotBox, SoundId = soundIdBox, Time = timeBox,
+        Speed = speedBox, Pitch = pitchBox,
+    }
+    table.insert(skinAnimationSoundRows, row)
+    if defaults.SoundId then pcall(function() soundIdBox:SetValue(defaults.SoundId) end) end
+    if defaults.Time ~= nil then pcall(function() timeBox:SetValue(tostring(defaults.Time)) end) end
+    if defaults.Speed ~= nil then pcall(function() speedBox:SetValue(tostring(defaults.Speed)) end) end
+    if defaults.Pitch ~= nil then pcall(function() pitchBox:SetValue(tostring(defaults.Pitch)) end) end
+    row.Remove = skinEditSection:AddButton({
+        Label = "Remove This Sound Effect",
+    })
+    row.Remove:OnClick(function()
+        for index, existing in ipairs(skinAnimationSoundRows) do
+            if existing == row then
+                table.remove(skinAnimationSoundRows, index)
+                break
+            end
+        end
+        pcall(function() slotBox:SetVisible(false) end)
+        pcall(function() soundIdBox:SetVisible(false) end)
+        pcall(function() timeBox:SetVisible(false) end)
+        pcall(function() speedBox:SetVisible(false) end)
+        pcall(function() pitchBox:SetVisible(false) end)
+        pcall(function() row.Remove:SetVisible(false) end)
+    end)
+    return row
+end
+
+local skinAnimationSoundAdd = skinEditSection:AddButton({
+    Label = "Add Animation Sound Effect",
+    Variant = "primary",
+})
+skinAnimationSoundAdd:OnClick(function()
+    addSkinAnimationSoundRow()
+end)
+
 local skinEditApply = skinEditSection:AddButton({
     Label = "Apply Name / Icon",
     Variant = "primary",
@@ -60407,7 +60506,7 @@ local skinEditSave = skinEditSection:AddButton({
     Label = "Save All Skin Edits",
 })
 skinEditStatus = skinEditSection:AddLabel({
-    Label = "Edit skin names and icons. Animation presets are fixed: Equip, Idle, Sprint, Shoot, Inspect, Reload, and Reload Empty.",
+    Label = "Edit skin names/icons, replace named animations, and add unlimited timed sound cues to Equip, Idle, Sprint, Shoot, Inspect, Reload, or Reload Empty.",
     TextColor = Color3.fromRGB(105, 190, 255),
 })
 
@@ -60564,6 +60663,38 @@ local function applyCurrentSkinEdit()
     local rawAnimationMode = tostring(skinEditAnimationMode.Value or "None"):match("^%s*(.-)%s*$")
     local rawAnimationSpeed = tostring(skinEditAnimationSpeed.Value or "1"):match("^%s*(.-)%s*$")
     local modelAnimations, seenOriginalAnimations, seenReplacementAnimations = {}, {}, {}
+    local soundEffects = {}
+    for _, row in ipairs(skinAnimationSoundRows) do
+        local rawSoundId = tostring(row.SoundId.Value or ""):match("^%s*(.-)%s*$")
+        if rawSoundId ~= "" then
+            local soundId = normalizeSkinImage(rawSoundId)
+            local triggerTime = tonumber(row.Time.Value)
+            local soundSpeed = tonumber(row.Speed.Value)
+            local soundPitch = tonumber(row.Pitch.Value)
+            local slot = tostring(row.Slot.Value or "Equip")
+            if not soundId then
+                skinEditStatus:SetLabel("Sound effect needs a valid numeric sound asset ID.")
+                return
+            end
+            if not table.find(skinAnimationPresetSlots, slot) then
+                skinEditStatus:SetLabel("Choose a valid animation slot for each sound effect.")
+                return
+            end
+            if not triggerTime or triggerTime < 0 then
+                skinEditStatus:SetLabel("Sound effect time must be 0 or greater (seconds).")
+                return
+            end
+            if not soundSpeed or soundSpeed < 0.05 or soundSpeed > 5
+                or not soundPitch or soundPitch < 0.5 or soundPitch > 2 then
+                skinEditStatus:SetLabel("Sound speed must be 0.05-5 and pitch must be 0.5-2.")
+                return
+            end
+            table.insert(soundEffects, {
+                Slot = slot, SoundId = soundId, Time = triggerTime,
+                Speed = soundSpeed, Pitch = soundPitch,
+            })
+        end
+    end
     for rowIndex, row in ipairs(skinModelAnimationRows) do
         local originalRaw = tostring(row.Original.Value or ""):match("^%s*(.-)%s*$")
         local replacementRaw = tostring(row.Replacement.Value or ""):match("^%s*(.-)%s*$")
@@ -60636,8 +60767,8 @@ local function applyCurrentSkinEdit()
         skinEditStatus:SetLabel("Animation speed must be between 0.1 and 5.")
         return
     end
-    if displayName == "" and image == nil and #extraImages == 0 and rawAnimationMode == "None" and #modelAnimations == 0 then
-        skinEditStatus:SetLabel("Enter a name/icon change or at least one model animation replacement. Use Reset to remove overrides.")
+    if displayName == "" and image == nil and #extraImages == 0 and rawAnimationMode == "None" and #modelAnimations == 0 and #soundEffects == 0 then
+        skinEditStatus:SetLabel("Enter a name/icon change, animation replacement, or animation sound effect. Use Reset to remove overrides.")
         return
     end
 
@@ -60657,6 +60788,12 @@ local function applyCurrentSkinEdit()
         entry.ModelAnimations = modelAnimations
     elseif type(entry.ModelAnimations) ~= "table" then
         entry.ModelAnimations = nil
+    end
+    if #soundEffects > 0 then
+        entry.SoundEffects = soundEffects
+    elseif #skinAnimationSoundRows > 0 then
+        -- A visible but emptied sound editor means remove its configured sounds.
+        entry.SoundEffects = nil
     end
     if entry.Name == nil and entry.Image == nil and entry.AnimationMode == "None"
         and #extraImages == 0 and #modelAnimations == 0 and entry.OriginalImage == nil and entry.OriginalImage2 == nil then
@@ -61051,13 +61188,19 @@ local function getAnimationRoots()
     return roots
 end
 
-local function isLocalPlayerMovingOnGround()
+local function getLocalPlayerMovementState()
     local player = game:GetService("Players").LocalPlayer
     local character = player and player.Character
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-    if not humanoid then return false end
-    return humanoid.MoveDirection.Magnitude > 0.05
-        and humanoid.FloorMaterial ~= Enum.Material.Air
+    if not humanoid then return false, false end
+    local moving = humanoid.MoveDirection.Magnitude > 0.05
+    local airborne = humanoid.FloorMaterial == Enum.Material.Air
+    return moving, airborne
+end
+
+local function isLocalPlayerMovingOnGround()
+    local moving, airborne = getLocalPlayerMovementState()
+    return moving and not airborne
 end
 
 local function getWeaponNameForAnimator(animator, firstPerson)
@@ -61167,6 +61310,67 @@ local function stopConflictingReplacementTracks(animator, incomingSlot)
     end
 end
 
+local function getWeaponAnimationSoundEffects(weaponName, wantedSlot)
+    local function collect(weaponSkins)
+        local found = {}
+        if type(weaponSkins) ~= "table" then return found end
+        for _, entry in pairs(weaponSkins) do
+            if type(entry) == "table" and type(entry.SoundEffects) == "table" then
+                for _, effect in ipairs(entry.SoundEffects) do
+                    if effect.Slot == wantedSlot and type(effect.SoundId) == "string" then
+                        -- Multiple cues on the same animation are intentional:
+                        -- each one keeps its own trigger time and settings.
+                        table.insert(found, effect)
+                    end
+                end
+            end
+        end
+        return found
+    end
+    if weaponName then
+        local effects = collect(skinVisualOverrides[weaponName])
+        if #effects > 0 then return effects end
+    end
+    local all, seen = {}, {}
+    for _, weaponSkins in pairs(skinVisualOverrides) do
+        for _, effect in ipairs(collect(weaponSkins)) do
+            local key = table.concat({effect.SoundId, tostring(effect.Time), tostring(effect.Speed), tostring(effect.Pitch)}, "|")
+            if not seen[key] then
+                seen[key] = true
+                table.insert(all, effect)
+            end
+        end
+    end
+    return all
+end
+
+local function playWeaponAnimationSoundEffects(weaponName, slotName, animationTrack)
+    local effects = getWeaponAnimationSoundEffects(weaponName, slotName)
+    if #effects == 0 then return end
+    local soundService = game:GetService("SoundService")
+    local debris = game:GetService("Debris")
+    for _, effect in ipairs(effects) do
+        local delaySeconds = math.max(0, tonumber(effect.Time) or 0)
+        task.delay(delaySeconds, function()
+            local isPlaying = false
+            pcall(function() isPlaying = animationTrack.IsPlaying end)
+            if not isPlaying then return end
+            local sound = Instance.new("Sound")
+            sound.SoundId = normalizeModelAnimationId(effect.SoundId) or tostring(effect.SoundId)
+            sound.Volume = 1
+            -- PlaybackSpeed controls playback rate; PitchShiftSoundEffect
+            -- adjusts pitch independently without changing the chosen speed.
+            sound.PlaybackSpeed = math.clamp(tonumber(effect.Speed) or 1, 0.05, 5)
+            local pitchShift = Instance.new("PitchShiftSoundEffect")
+            pitchShift.Octave = math.clamp(tonumber(effect.Pitch) or 1, 0.5, 2)
+            pitchShift.Parent = sound
+            sound.Parent = soundService
+            sound:Play()
+            debris:AddItem(sound, 15)
+        end)
+    end
+end
+
 local function getWeaponSlotReplacement(weaponName, wantedSlot)
     local function collect(weaponSkins)
         local foundId = nil
@@ -61270,7 +61474,8 @@ local function watchWeaponAnimator(animator, firstPerson)
             -- priority action means sprint itself must not be substituted.
             stopAnimatorReplacementTracks(animator, { Idle = true })
 
-            if not isLocalPlayerMovingOnGround() then
+            local moving = getLocalPlayerMovementState()
+            if not moving then
                 pcall(function() track:Stop(0.05) end)
                 return
             end
@@ -61300,6 +61505,15 @@ local function watchWeaponAnimator(animator, firstPerson)
         local priority = track.Priority
         local looped = track.Looped
         local speed = track.Speed
+        local baseSpeed = speed
+        if replacementSlot == "Sprint" then
+            local moving, airborne = getLocalPlayerMovementState()
+            if moving and airborne then
+                -- Keep the running replacement visible in mid-air, but slow it
+                -- down to one tenth speed until the player lands.
+                speed = baseSpeed * 0.1
+            end
+        end
         local sourceId = normalizeModelAnimationId(sourceAnimation.AnimationId)
 
         -- A previous replacement for this same source can be left behind if
@@ -61332,7 +61546,11 @@ local function watchWeaponAnimator(animator, firstPerson)
         if not ok or not replacementTrack then return end
 
         allowedReplacementTracks[replacementTrack] = true
-        tracks[sourceId] = { Track = replacementTrack, Slot = replacementSlot or "" }
+        tracks[sourceId] = {
+            Track = replacementTrack,
+            Slot = replacementSlot or "",
+            BaseSpeed = replacementSlot == "Sprint" and baseSpeed or nil
+        }
         -- If the original/source track ends naturally, stop its replacement.
         -- Disconnect this listener BEFORE intentionally stopping the source
         -- below; Stopped can fire asynchronously, after a boolean guard has
@@ -61367,6 +61585,7 @@ local function watchWeaponAnimator(animator, firstPerson)
         replacementTrack.Priority = replacementSlot == "Sprint" and Enum.AnimationPriority.Movement or priority
         replacementTrack.Looped = looped
         replacementTrack:Play(0.1, 1, speed)
+        playWeaponAnimationSoundEffects(weaponName, replacementSlot or "", replacementTrack)
 
         -- Stop only the exact source track being replaced. Suppress the
         -- source-stopped cleanup for this intentional replacement stop.
@@ -61380,17 +61599,23 @@ end
 
 task.spawn(function()
     while true do
-        if not isLocalPlayerMovingOnGround() then
-            for animator, tracks in pairs(activeReplacementTracks) do
-                for sourceId, record in pairs(tracks) do
-                    if type(record) == "table" and record.Slot == "Sprint" then
-                        local sprintTrack = record.Track
+        local moving, airborne = getLocalPlayerMovementState()
+        for animator, tracks in pairs(activeReplacementTracks) do
+            for sourceId, record in pairs(tracks) do
+                if type(record) == "table" and record.Slot == "Sprint" then
+                    local sprintTrack = record.Track
+                    if not moving then
                         if sprintTrack then pcall(function() sprintTrack:Stop(0.05) end) end
                         tracks[sourceId] = nil
+                    elseif sprintTrack and record.BaseSpeed then
+                        -- Dynamically restore normal speed on landing, or use
+                        -- 0.1x while moving through the air.
+                        local targetSpeed = record.BaseSpeed * (airborne and 0.1 or 1)
+                        pcall(function() sprintTrack:AdjustSpeed(targetSpeed) end)
                     end
                 end
-                if next(tracks) == nil then activeReplacementTracks[animator] = nil end
             end
+            if next(tracks) == nil then activeReplacementTracks[animator] = nil end
         end
         task.wait(0.05)
     end
