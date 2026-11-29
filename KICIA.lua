@@ -17,6 +17,266 @@ local _SoundService = game:GetService("SoundService")
 local _Lighting = game:GetService("Lighting")
 local _player = Players.LocalPlayer
 
+--========================================================
+-- KICIA INDEPENDENT OUTPUT CONSOLE
+--========================================================
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+local OriginalPrint = print
+local OriginalWarn = warn
+local OriginalError = error
+
+local logs = {}
+local MAX_LOGS = 500
+local consoleEnabled = true
+
+-- GUI parent
+local parent
+
+pcall(function()
+    if typeof(gethui) == "function" then
+        parent = gethui()
+    end
+end)
+
+if not parent then
+    parent = game:GetService("CoreGui")
+end
+
+if not parent then
+    parent = player:WaitForChild("PlayerGui")
+end
+
+-- Remove previous console
+pcall(function()
+    local old = parent:FindFirstChild("KICIA_OutputConsole")
+    if old then old:Destroy() end
+end)
+
+-- GUI
+local gui = Instance.new("ScreenGui")
+gui.Name = "KICIA_OutputConsole"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.Parent = parent
+
+local window = Instance.new("Frame")
+window.Size = UDim2.fromOffset(650, 400)
+window.Position = UDim2.new(0.5, -325, 0.5, -200)
+window.BackgroundColor3 = Color3.fromRGB(17, 19, 25)
+window.BorderSizePixel = 0
+window.Parent = gui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 8)
+corner.Parent = window
+
+local outline = Instance.new("UIStroke")
+outline.Color = Color3.fromRGB(65, 110, 180)
+outline.Thickness = 1.5
+outline.Parent = window
+
+-- Header
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 40)
+header.BackgroundColor3 = Color3.fromRGB(28, 34, 47)
+header.BorderSizePixel = 0
+header.Parent = window
+
+local heading = Instance.new("TextLabel")
+heading.Size = UDim2.new(1, -150, 1, 0)
+heading.Position = UDim2.fromOffset(12, 0)
+heading.BackgroundTransparency = 1
+heading.Text = "KICIA  /  OUTPUT CONSOLE"
+heading.TextColor3 = Color3.fromRGB(220, 235, 255)
+heading.Font = Enum.Font.GothamBold
+heading.TextSize = 14
+heading.TextXAlignment = Enum.TextXAlignment.Left
+heading.Parent = header
+
+local function button(text, x, width)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.fromOffset(width, 27)
+    b.Position = UDim2.new(1, x, 0, 6)
+    b.BackgroundColor3 = Color3.fromRGB(48, 61, 82)
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.Text = text
+    b.Font = Enum.Font.GothamSemibold
+    b.TextSize = 11
+    b.BorderSizePixel = 0
+    b.Parent = header
+
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, 4)
+    c.Parent = b
+
+    return b
+end
+
+local clearButton = button("CLEAR", -105, 55)
+local closeButton = button("X", -40, 28)
+
+-- Log output
+local output = Instance.new("ScrollingFrame")
+output.Position = UDim2.fromOffset(10, 50)
+output.Size = UDim2.new(1, -20, 1, -60)
+output.BackgroundColor3 = Color3.fromRGB(10, 12, 17)
+output.BorderSizePixel = 0
+output.ScrollBarThickness = 6
+output.AutomaticCanvasSize = Enum.AutomaticSize.Y
+output.CanvasSize = UDim2.new()
+output.Parent = window
+
+local outputCorner = Instance.new("UICorner")
+outputCorner.CornerRadius = UDim.new(0, 5)
+outputCorner.Parent = output
+
+local padding = Instance.new("UIPadding")
+padding.PaddingTop = UDim.new(0, 8)
+padding.PaddingLeft = UDim.new(0, 8)
+padding.PaddingRight = UDim.new(0, 8)
+padding.Parent = output
+
+local layout = Instance.new("UIListLayout")
+layout.Padding = UDim.new(0, 3)
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+layout.Parent = output
+
+local function getLogColor(kind)
+    if kind == "WARN" then
+        return Color3.fromRGB(255, 190, 90)
+    elseif kind == "ERROR" then
+        return Color3.fromRGB(255, 105, 105)
+    end
+
+    return Color3.fromRGB(205, 220, 240)
+end
+
+local function refresh()
+    if not consoleEnabled then return end
+
+    for _, child in ipairs(output:GetChildren()) do
+        if child:IsA("TextLabel") then
+            child:Destroy()
+        end
+    end
+
+    for index, entry in ipairs(logs) do
+        local label = Instance.new("TextLabel")
+        label.Size = UDim2.new(1, -4, 0, 0)
+        label.AutomaticSize = Enum.AutomaticSize.Y
+        label.BackgroundTransparency = 1
+        label.Text = entry.Message
+        label.TextColor3 = getLogColor(entry.Kind)
+        label.Font = Enum.Font.Code
+        label.TextSize = 12
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.TextYAlignment = Enum.TextYAlignment.Top
+        label.TextWrapped = true
+        label.LayoutOrder = index
+        label.Parent = output
+    end
+
+    task.defer(function()
+        if output.Parent then
+            output.CanvasPosition = Vector2.new(
+                0,
+                math.max(0, output.AbsoluteCanvasSize.Y)
+            )
+        end
+    end)
+end
+
+-- Capture output
+local function capture(kind, ...)
+    local parts = {}
+
+    for index = 1, select("#", ...) do
+        local value = select(index, ...)
+        parts[index] = tostring(value)
+    end
+
+    local message = table.concat(parts, " ")
+
+    table.insert(logs, {
+        Kind = kind,
+        Message = "[" .. os.date("%H:%M:%S") .. "] [" ..
+            kind .. "] " .. message
+    })
+
+    while #logs > MAX_LOGS do
+        table.remove(logs, 1)
+    end
+
+    refresh()
+end
+
+-- Replace logging functions
+print = function(...)
+    capture("INFO", ...)
+    OriginalPrint(...)
+end
+
+warn = function(...)
+    capture("WARN", ...)
+    OriginalWarn(...)
+end
+
+error = function(message, level)
+    capture("ERROR", message)
+    OriginalError(message, level)
+end
+
+-- Buttons
+clearButton.MouseButton1Click:Connect(function()
+    table.clear(logs)
+    refresh()
+end)
+
+closeButton.MouseButton1Click:Connect(function()
+    consoleEnabled = false
+    gui:Destroy()
+end)
+
+-- Dragging
+local dragging = false
+local dragStart
+local startPosition
+
+header.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragging = true
+        dragStart = input.Position
+        startPosition = window.Position
+
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                dragging = false
+            end
+        end)
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+    if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+        local delta = input.Position - dragStart
+
+        window.Position = UDim2.new(
+            startPosition.X.Scale,
+            startPosition.X.Offset + delta.X,
+            startPosition.Y.Scale,
+            startPosition.Y.Offset + delta.Y
+        )
+    end
+end)
+
+capture("INFO", "KICIA output console initialized.")
+capture("INFO", "Waiting for script output...")
+
+
 local rawget, rawset = rawget, rawset
 
 function K.fn(name)
