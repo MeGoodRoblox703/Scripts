@@ -61200,6 +61200,23 @@ local function getAnimationRoots()
     return roots
 end
 
+local function getCurrentFirstPersonViewModel()
+    local viewModels = workspace:FindFirstChild("ViewModels")
+    local firstPerson = viewModels and viewModels:FindFirstChild("FirstPerson")
+    if not firstPerson then
+        return nil
+    end
+
+    -- The live FirstPerson folder should contain the active viewmodel Model.
+    for _, child in ipairs(firstPerson:GetChildren()) do
+        if child:IsA("Model") then
+            return child
+        end
+    end
+
+    return nil
+end
+
 local function getLocalPlayerMovementState()
     local player = game:GetService("Players").LocalPlayer
     local character = player and player.Character
@@ -61481,25 +61498,28 @@ local function playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplay
     -- valid only while that same skin text is present in the live viewmodel's
     -- name. Do not rely on equip/ancestry events to decide whether it survives.
     local function soundSkinMatchesViewModel(sound)
-        if not sound or not sound.Parent or not viewModel or not viewModel.Parent then
+        if not sound or not sound.Parent then
             return false
         end
 
-        -- AnimationSoundSkinName is the exact skin text embedded in Sound.Name.
-        -- Compare that text directly with the live viewmodel's Name.
+        -- Always inspect the current model at workspace.ViewModels.FirstPerson.
+        local currentViewModel = getCurrentFirstPersonViewModel()
+        if not currentViewModel then
+            return false
+        end
+
+        -- This is the skin token used in Sound.Name (before the slot suffix).
         local skinInSound = sound:GetAttribute("AnimationSoundSkinName")
         if type(skinInSound) ~= "string" or skinInSound == "" then
-            -- Backward-compatible fallback for sounds created before this attribute.
             skinInSound = soundSkinName
         end
 
         local normalizedSkinInSound = normalizeWeaponModelName(skinInSound)
-        local normalizedViewModelName = normalizeWeaponModelName(viewModel.Name)
+        local normalizedViewModelName = normalizeWeaponModelName(currentViewModel.Name)
 
         return normalizedSkinInSound ~= ""
             and normalizedViewModelName:find(normalizedSkinInSound, 1, true) ~= nil
     end
-
     local generation = weaponSoundGeneration[weaponKey] or 0
     local animationStopped = false
     local trackSounds = {}
@@ -61543,9 +61563,11 @@ local function playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplay
                     return
                 end
 
+                local currentViewModel = getCurrentFirstPersonViewModel()
                 local normalizedSkinNameInSound = normalizeWeaponModelName(soundSkinName)
-                local normalizedViewModelName = viewModel and normalizeWeaponModelName(viewModel.Name) or ""
-                if not viewModel or not viewModel.Parent or normalizedSkinNameInSound == ""
+                local normalizedViewModelName = currentViewModel
+                    and normalizeWeaponModelName(currentViewModel.Name) or ""
+                if not currentViewModel or normalizedSkinNameInSound == ""
                     or not normalizedViewModelName:find(normalizedSkinNameInSound, 1, true) then
                     return
                 end
