@@ -62115,6 +62115,11 @@ local function stopAnimatorReplacementTracks(animator, slotsToStop)
         local slot = type(record) == "table" and record.Slot or ""
         if not slotsToStop or slotsToStop[slot] then
             if replacementTrack then pcall(function() replacementTrack:Stop(0.05) end) end
+            -- Sprint's source track is kept alive at zero weight so its natural
+            -- Stopped event can tell us when the game transitions to walking.
+            -- Clean that hidden source up whenever its replacement is cancelled.
+            local sourceTrack = type(record) == "table" and record.SourceTrack or nil
+            if sourceTrack then pcall(function() sourceTrack:Stop(0.05) end) end
             tracks[sourceId] = nil
         end
     end
@@ -62636,7 +62641,11 @@ local function watchWeaponAnimator(animator, firstPerson)
         tracks[sourceId] = {
             Track = replacementTrack,
             Slot = replacementSlot or "",
-            BaseSpeed = replacementSlot == "Sprint" and baseSpeed or nil
+            BaseSpeed = replacementSlot == "Sprint" and baseSpeed or nil,
+            -- Keep the native sprint track alive but invisible. Its natural
+            -- Stopped event is the reliable signal that sprint has ended;
+            -- MoveDirection alone cannot distinguish sprinting from walking.
+            SourceTrack = replacementSlot == "Sprint" and track or nil
         }
         -- If the original/source track ends naturally, stop its replacement.
         -- Disconnect this listener BEFORE intentionally stopping the source
@@ -62675,13 +62684,20 @@ local function watchWeaponAnimator(animator, firstPerson)
         replacementTrack:Play(0.1, 1, speed)
         playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplayName, soundViewModel, replacementSlot or "", replacementTrack)
 
-        -- Stop only the exact source track being replaced. Suppress the
-        -- source-stopped cleanup for this intentional replacement stop.
-        if sourceStoppedConnection then
-            sourceStoppedConnection:Disconnect()
-            sourceStoppedConnection = nil
+        if replacementSlot == "Sprint" then
+            -- Do NOT stop the native sprint track here. Keep it playing at
+            -- zero weight so the game can stop it naturally when sprint ends.
+            -- The Stopped listener above then fades out the replacement.
+            pcall(function() track:AdjustWeight(0, 0.05) end)
+        else
+            -- For one-shot/action replacements, stop only the exact source
+            -- track being replaced and disconnect its lifecycle listener first.
+            if sourceStoppedConnection then
+                sourceStoppedConnection:Disconnect()
+                sourceStoppedConnection = nil
+            end
+            track:Stop(0.05)
         end
-        track:Stop(0.05)
     end)
 end
 
@@ -62694,6 +62710,8 @@ task.spawn(function()
                     local sprintTrack = record.Track
                     if not moving then
                         if sprintTrack then pcall(function() sprintTrack:Stop(0.05) end) end
+                        local sourceTrack = record.SourceTrack
+                        if sourceTrack then pcall(function() sourceTrack:Stop(0.05) end) end
                         tracks[sourceId] = nil
                     elseif sprintTrack and record.BaseSpeed then
                         -- Dynamically restore normal speed on landing, or use
