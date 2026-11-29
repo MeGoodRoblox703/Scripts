@@ -61434,13 +61434,28 @@ local function cleanupWeaponWorkspaceSounds(weaponName)
     end
 end
 
-local function playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplayName, slotName, animationTrack)
+local function playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplayName, viewModel, slotName, animationTrack)
     -- A missing skin match means this viewmodel is not the configured skin.
     -- Never create a sound for it.
     if type(skinName) ~= "string" or skinName == "" then return end
 
     local weaponKey = tostring(weaponName or "") .. "|" .. tostring(skinName)
-    local soundName = tostring(skinDisplayName or skinName) .. "_" .. tostring(slotName or "")
+    local soundSkinName = tostring(skinDisplayName or skinName)
+    local soundName = soundSkinName .. "_" .. tostring(slotName or "")
+
+    -- The skin identity is deliberately embedded in Sound.Name. A sound is
+    -- valid only while that same skin text is present in the live viewmodel's
+    -- name. Do not rely on equip/ancestry events to decide whether it survives.
+    local function soundSkinMatchesViewModel(sound)
+        if not sound or not viewModel or not viewModel.Parent then return false end
+        local normalizedSoundName = normalizeWeaponModelName(sound.Name)
+        local normalizedSkinName = normalizeWeaponModelName(soundSkinName)
+        local normalizedViewModelName = normalizeWeaponModelName(viewModel.Name)
+        return normalizedSkinName ~= ""
+            and normalizedSoundName:find(normalizedSkinName, 1, true) ~= nil
+            and normalizedViewModelName:find(normalizedSkinName, 1, true) ~= nil
+    end
+
     local generation = weaponSoundGeneration[weaponKey] or 0
     local animationStopped = false
     local trackSounds = {}
@@ -61484,6 +61499,13 @@ local function playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplay
                     return
                 end
 
+                local normalizedSkinName = normalizeWeaponModelName(soundSkinName)
+                local normalizedViewModelName = viewModel and normalizeWeaponModelName(viewModel.Name) or ""
+                if not viewModel or not viewModel.Parent or normalizedSkinName == ""
+                    or not normalizedViewModelName:find(normalizedSkinName, 1, true) then
+                    return
+                end
+
                 local sound = Instance.new("Sound")
                 sound.Name = soundName
                 sound:SetAttribute("AnimationSoundWeapon", tostring(weaponName or ""))
@@ -61502,6 +61524,17 @@ local function playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplay
                 activeWeaponSounds[weaponKey][sound] = true
                 trackSounds[sound] = true
                 sound.Parent = workspace
+
+                task.spawn(function()
+                    while sound.Parent do
+                        if not soundSkinMatchesViewModel(sound) then
+                            destroyTrackedSound(weaponKey, sound)
+                            trackSounds[sound] = nil
+                            break
+                        end
+                        task.wait(0.05)
+                    end
+                end)
 
                 local endedConnection
                 endedConnection = sound.Ended:Connect(function()
@@ -61654,7 +61687,7 @@ local function watchWeaponAnimator(animator, firstPerson)
 
         local sourceAnimation = track.Animation
         if not sourceAnimation then return end
-        local weaponName, skinName, _, skinDisplayName = getWeaponNameForAnimator(animator, firstPerson)
+        local weaponName, skinName, soundViewModel, skinDisplayName = getWeaponNameForAnimator(animator, firstPerson)
         local replacementId, replacementSlot = getWeaponAnimationReplacement(weaponName, sourceAnimation.AnimationId)
         if not replacementId then return end
 
@@ -61777,7 +61810,7 @@ local function watchWeaponAnimator(animator, firstPerson)
         replacementTrack.Priority = replacementSlot == "Sprint" and Enum.AnimationPriority.Movement or priority
         replacementTrack.Looped = looped
         replacementTrack:Play(0.1, 1, speed)
-        playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplayName, replacementSlot or "", replacementTrack)
+        playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplayName, soundViewModel, replacementSlot or "", replacementTrack)
 
         -- Stop only the exact source track being replaced. Suppress the
         -- source-stopped cleanup for this intentional replacement stop.
