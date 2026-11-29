@@ -61481,36 +61481,23 @@ local function playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplay
     -- valid only while that same skin text is present in the live viewmodel's
     -- name. Do not rely on equip/ancestry events to decide whether it survives.
     local function soundSkinMatchesViewModel(sound)
-        if not sound or not viewModel or not viewModel.Parent then return false end
-
-        -- Read the skin token from the Sound's name itself, rather than relying
-        -- only on a cached skin variable.
-        local normalizedSoundName = normalizeWeaponModelName(sound.Name)
-        local normalizedViewModelName = normalizeWeaponModelName(viewModel.Name)
-        local weaponSkins = skinVisualOverrides[weaponName]
-        local matchedSkinToken = nil
-        local longestMatch = 0
-
-        if type(weaponSkins) == "table" then
-            for skinKey, entry in pairs(weaponSkins) do
-                local candidates = { tostring(skinKey) }
-                if type(entry) == "table" and type(entry.Name) == "string" and entry.Name ~= "" then
-                    table.insert(candidates, entry.Name)
-                end
-                for _, candidate in ipairs(candidates) do
-                    local normalizedCandidate = normalizeWeaponModelName(candidate)
-                    if normalizedCandidate ~= ""
-                        and #normalizedCandidate > longestMatch
-                        and normalizedSoundName:find(normalizedCandidate, 1, true) then
-                        longestMatch = #normalizedCandidate
-                        matchedSkinToken = normalizedCandidate
-                    end
-                end
-            end
+        if not sound or not sound.Parent or not viewModel or not viewModel.Parent then
+            return false
         end
 
-        return matchedSkinToken ~= nil
-            and normalizedViewModelName:find(matchedSkinToken, 1, true) ~= nil
+        -- AnimationSoundSkinName is the exact skin text embedded in Sound.Name.
+        -- Compare that text directly with the live viewmodel's Name.
+        local skinInSound = sound:GetAttribute("AnimationSoundSkinName")
+        if type(skinInSound) ~= "string" or skinInSound == "" then
+            -- Backward-compatible fallback for sounds created before this attribute.
+            skinInSound = soundSkinName
+        end
+
+        local normalizedSkinInSound = normalizeWeaponModelName(skinInSound)
+        local normalizedViewModelName = normalizeWeaponModelName(viewModel.Name)
+
+        return normalizedSkinInSound ~= ""
+            and normalizedViewModelName:find(normalizedSkinInSound, 1, true) ~= nil
     end
 
     local generation = weaponSoundGeneration[weaponKey] or 0
@@ -61556,10 +61543,10 @@ local function playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplay
                     return
                 end
 
-                local normalizedSkinName = normalizeWeaponModelName(soundSkinName)
+                local normalizedSkinNameInSound = normalizeWeaponModelName(soundSkinName)
                 local normalizedViewModelName = viewModel and normalizeWeaponModelName(viewModel.Name) or ""
-                if not viewModel or not viewModel.Parent or normalizedSkinName == ""
-                    or not normalizedViewModelName:find(normalizedSkinName, 1, true) then
+                if not viewModel or not viewModel.Parent or normalizedSkinNameInSound == ""
+                    or not normalizedViewModelName:find(normalizedSkinNameInSound, 1, true) then
                     return
                 end
 
@@ -61567,6 +61554,7 @@ local function playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplay
                 sound.Name = soundName
                 sound:SetAttribute("AnimationSoundWeapon", tostring(weaponName or ""))
                 sound:SetAttribute("AnimationSoundSkin", tostring(skinName))
+                sound:SetAttribute("AnimationSoundSkinName", soundSkinName)
                 sound:SetAttribute("AnimationSoundKey", weaponKey)
                 sound.SoundId = soundId
                 sound.Volume = 1
@@ -61585,8 +61573,16 @@ local function playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplay
                 task.spawn(function()
                     while sound.Parent do
                         if not soundSkinMatchesViewModel(sound) then
-                            destroyTrackedSound(weaponKey, sound)
+                            pcall(function() sound:Stop() end)
+                            pcall(function() sound:Destroy() end)
                             trackSounds[sound] = nil
+                            local tracked = activeWeaponSounds[weaponKey]
+                            if tracked then
+                                tracked[sound] = nil
+                                if next(tracked) == nil then
+                                    activeWeaponSounds[weaponKey] = nil
+                                end
+                            end
                             break
                         end
                         task.wait(0.05)
