@@ -49044,6 +49044,26 @@ local v116 = tbl17.a()
 local clientViewModel = tbl17.aS().ClientViewModel
 local viewModelAnimator = tbl17.aS().ViewModelAnimator
 
+-- Permanently disable local viewmodel animations
+local RunService = game:GetService("RunService")
+
+local function stopViewModelAnimations()
+    if not viewModelAnimator then
+        return
+    end
+
+    for _, track in ipairs(viewModelAnimator:GetPlayingAnimationTracks()) do
+        track:Stop(0)
+    end
+end
+
+stopViewModelAnimations()
+
+local viewModelAnimationConnection
+viewModelAnimationConnection = RunService.Heartbeat:Connect(function()
+    stopViewModelAnimations()
+end)
+
 local tbl18 = {
 Play = function()
 end,
