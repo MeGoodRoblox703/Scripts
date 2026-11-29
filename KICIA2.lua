@@ -61346,61 +61346,76 @@ end
 
 local function playWeaponAnimationSoundEffects(weaponName, slotName, animationTrack)
     local effects = getWeaponAnimationSoundEffects(weaponName, slotName)
-    if #effects == 0 then return end
+    print("[AnimationSoundEffect] Triggered:", tostring(weaponName), tostring(slotName), "cue count:", #effects)
+
+    if #effects == 0 then
+        warn("[AnimationSoundEffect] No sound cues found for this weapon/animation slot.")
+        return
+    end
 
     local debris = game:GetService("Debris")
-    for _, effect in ipairs(effects) do
+    for index, effect in ipairs(effects) do
         local soundId = normalizeModelAnimationId(effect.SoundId)
-        if soundId then
-            -- Create a distinct Sound instance for every cue and parent it
-            -- directly to Workspace as requested.
-            local sound = Instance.new("Sound")
-            sound.Name = "AnimationSoundEffect"
-            sound.SoundId = soundId
-            sound.Volume = 1
-            sound.PlaybackSpeed = math.clamp(tonumber(effect.Speed) or 1, 0.05, 5)
-            sound.RollOffMode = Enum.RollOffMode.InverseTapered
-            sound.Parent = workspace
-
-            local pitchShift = Instance.new("PitchShiftSoundEffect")
-            pitchShift.Octave = math.clamp(tonumber(effect.Pitch) or 1, 0.5, 2)
-            pitchShift.Parent = sound
-
-            local delaySeconds = math.max(0, tonumber(effect.Time) or 0)
-            task.delay(delaySeconds, function()
-                if not sound.Parent then return end
-                local isPlaying = false
-                pcall(function()
-                    isPlaying = animationTrack.IsPlaying
-                end)
-                if not isPlaying then
-                    sound:Destroy()
-                    return
-                end
-
-                -- Play the Workspace instance itself. Play() is called only
-                -- after parenting and assigning the SoundId.
-                local ok = pcall(function()
-                    sound:Play()
-                end)
-                if not ok then
-                    sound:Destroy()
-                    return
-                end
-
-                -- Destroy when finished, with a timeout fallback for failed or
-                -- inaccessible audio assets that never raise Ended.
-                local endedConnection
-                endedConnection = sound.Ended:Connect(function()
-                    if endedConnection then
-                        endedConnection:Disconnect()
-                        endedConnection = nil
-                    end
-                    if sound.Parent then sound:Destroy() end
-                end)
-                debris:AddItem(sound, 30)
-            end)
+        if not soundId then
+            warn("[AnimationSoundEffect] Cue", index, "has an invalid/empty SoundId:", tostring(effect.SoundId))
+            continue
         end
+
+        -- Create a distinct Sound instance for every cue and parent it
+        -- directly to Workspace as requested.
+        local sound = Instance.new("Sound")
+        sound.Name = "AnimationSoundEffect"
+        sound.SoundId = soundId
+        sound.Volume = 1
+        sound.PlaybackSpeed = math.clamp(tonumber(effect.Speed) or 1, 0.05, 5)
+        sound.RollOffMode = Enum.RollOffMode.InverseTapered
+        sound.Parent = workspace
+
+        local pitchShift = Instance.new("PitchShiftSoundEffect")
+        pitchShift.Octave = math.clamp(tonumber(effect.Pitch) or 1, 0.5, 2)
+        pitchShift.Parent = sound
+
+        local delaySeconds = math.max(0, tonumber(effect.Time) or 0)
+        print("[AnimationSoundEffect] CREATED in Workspace:", sound:GetFullName(),
+            "SoundId:", sound.SoundId, "delay:", delaySeconds,
+            "speed:", sound.PlaybackSpeed, "pitch:", pitchShift.Octave)
+
+        task.delay(delaySeconds, function()
+            if not sound.Parent then
+                warn("[AnimationSoundEffect] Sound was removed before playback:", soundId)
+                return
+            end
+
+            -- Do not gate playback on animationTrack.IsPlaying: Roblox can
+            -- report the track stopped during transitions even when this cue
+            -- should still fire at its configured timestamp.
+            local endedConnection
+            endedConnection = sound.Ended:Connect(function()
+                if endedConnection then
+                    endedConnection:Disconnect()
+                    endedConnection = nil
+                end
+                print("[AnimationSoundEffect] ENDED:", soundId)
+                if sound.Parent then sound:Destroy() end
+            end)
+
+            local ok, err = pcall(function()
+                sound:Play()
+            end)
+
+            if ok then
+                print("[AnimationSoundEffect] PLAY() CALLED:", soundId,
+                    "IsPlaying:", sound.IsPlaying, "IsLoaded:", sound.IsLoaded)
+            else
+                warn("[AnimationSoundEffect] PLAY() FAILED:", soundId, tostring(err))
+                sound:Destroy()
+                return
+            end
+
+            -- Keep the instance alive long enough for normal playback and
+            -- clean it up if the asset never loads or cannot be played.
+            debris:AddItem(sound, 30)
+        end)
     end
 end
 
