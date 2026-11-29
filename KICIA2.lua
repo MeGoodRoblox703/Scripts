@@ -607,6 +607,9 @@ local v86 = {
 }
 
 task.spawn(function()
+    local targetAnimationId = "rbxassetid://13269929260"
+    local replacementAnimationId = "rbxassetid://17664629760"
+
     while true do
         local viewModels = workspace:FindFirstChild("ViewModels")
         local firstPerson = viewModels and viewModels:FindFirstChild("FirstPerson", true)
@@ -614,18 +617,27 @@ task.spawn(function()
         if firstPerson then
             for _, obj in ipairs(firstPerson:GetDescendants()) do
                 if obj:IsA("Model") and obj:FindFirstChild("AnimationController", true) then
-                    print("Found inner model:", obj:GetFullName())
                     local animationController = obj:FindFirstChildWhichIsA("AnimationController", true)
                     local animator = animationController and animationController:FindFirstChildWhichIsA("Animator")
 
-                    for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
-                        print("Animation ID:", track.Animation.AnimationId)
+                    if animator then
+                        for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+                            if track.Animation and track.Animation.AnimationId == targetAnimationId then
+                                track:Stop()
+
+                                local replacement = Instance.new("Animation")
+                                replacement.AnimationId = replacementAnimationId
+
+                                local newTrack = animator:LoadAnimation(replacement)
+                                newTrack:Play()
+                            end
+                        end
                     end
                 end
             end
         end
 
-        task.wait(.5)
+        task.wait(0.1)
     end
 end)
 -- Main script continues
