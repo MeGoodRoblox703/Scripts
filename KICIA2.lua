@@ -59918,6 +59918,7 @@ local function saveSkinVisualOverrides()
                                 and type(pair.ReplacementId) == "string" and pair.OriginalId ~= ""
                                 and pair.ReplacementId ~= "" then
                                 table.insert(clean.ModelAnimations, {
+                                    Type = type(pair.Type) == "string" and pair.Type or nil,
                                     OriginalId = pair.OriginalId,
                                     ReplacementId = pair.ReplacementId,
                                 })
@@ -59979,6 +59980,7 @@ local function loadSkinVisualOverrides()
                                 and type(pair.ReplacementId) == "string" and pair.OriginalId ~= ""
                                 and pair.ReplacementId ~= "" then
                                 table.insert(clean.ModelAnimations, {
+                                    Type = type(pair.Type) == "string" and pair.Type or nil,
                                     OriginalId = pair.OriginalId,
                                     ReplacementId = pair.ReplacementId,
                                 })
@@ -60342,41 +60344,29 @@ local skinEditAnimationSpeed = skinEditSection:AddTextBox({
     Placeholder = "1",
 })
 local skinModelAnimationHeading = skinEditSection:AddLabel({
-    Label = "MODEL ANIMATION REPLACEMENTS - add one original/replacement pair per animation",
+    Label = "ANIMATION PRESETS - Idle / Sprint / Shoot / Inspect / Reload / Reload Empty",
     TextColor = Color3.fromRGB(105, 190, 255),
 })
--- Dynamic one-to-one model animation replacement rows. Each row has its own
--- original animation asset ID and its own replacement animation asset ID.
+-- Fixed animation slots keep the editor organized around the common weapon
+-- animation states rather than allowing an unbounded list of generic rows.
 local skinModelAnimationRows = {}
-local skinModelAnimationRowCount = 0
 local skinEditStatus
-local function addSkinModelAnimationRow(originalValue, replacementValue)
-    skinModelAnimationRowCount += 1
-    local rowNumber = skinModelAnimationRowCount
+local skinAnimationPresetTypes = { "Idle", "Sprint", "Shoot", "Inspect", "Reload", "Reload Empty" }
+for _, animationType in ipairs(skinAnimationPresetTypes) do
     local originalBox = skinEditSection:AddTextBox({
-        Label = "Model Animation " .. rowNumber .. " - Original ID",
-        Placeholder = "Original gun animation asset ID",
+        Label = animationType .. " - Original Animation ID",
+        Placeholder = "Original " .. animationType:lower() .. " animation ID",
     })
     local replacementBox = skinEditSection:AddTextBox({
-        Label = "Model Animation " .. rowNumber .. " - Replacement ID",
-        Placeholder = "Unique replacement animation asset ID",
+        Label = animationType .. " - Replacement Animation ID",
+        Placeholder = "Replacement " .. animationType:lower() .. " animation ID",
     })
-    if originalValue then originalBox:Set(originalValue, true) end
-    if replacementValue then replacementBox:Set(replacementValue, true) end
-    table.insert(skinModelAnimationRows, { Original = originalBox, Replacement = replacementBox })
+    table.insert(skinModelAnimationRows, {
+        Type = animationType,
+        Original = originalBox,
+        Replacement = replacementBox,
+    })
 end
-addSkinModelAnimationRow()
-local skinAddModelAnimation = skinEditSection:AddButton({
-    Label = "+ Add Another Model Animation",
-})
-skinAddModelAnimation:OnClick(function()
-    if #skinModelAnimationRows >= 30 then
-        skinEditStatus:SetLabel("Maximum of 30 model animation replacement pairs per skin.")
-        return
-    end
-    addSkinModelAnimationRow()
-    skinEditStatus:SetLabel("Added another model animation row. Give it a unique original and replacement ID.")
-end)
 
 local skinEditApply = skinEditSection:AddButton({
     Label = "Apply Name / Icon",
@@ -60389,14 +60379,14 @@ local skinEditSave = skinEditSection:AddButton({
     Label = "Save All Skin Edits",
 })
 skinEditStatus = skinEditSection:AddLabel({
-    Label = "Edit skin names and icons. Model animation replacements use original animation IDs, one replacement per row.",
+    Label = "Edit skin names/icons and fill any of the six fixed animation slots. Leave unused slots blank.",
     TextColor = Color3.fromRGB(105, 190, 255),
 })
 
 local queueRivalsSkinVisualScan
 
 -- Named preset manager: each preset stores a complete snapshot of all skin edits
--- (names, icons, extra source IDs, and per-animation replacement pairs).
+-- (names, icons, extra source IDs, and the six typed animation slots).
 local skinPresetSavePath = "kiciahook/rivals_v3/cosmetics/states/skin_edit_presets.json"
 local skinPresetNameBox = skinEditSection:AddTextBox({
     Label = "Preset Name",
@@ -60553,20 +60543,24 @@ local function applyCurrentSkinEdit()
             local originalId = normalizeSkinImage(originalRaw)
             local replacementId = normalizeSkinImage(replacementRaw)
             if not originalId or not replacementId then
-                skinEditStatus:SetLabel("Model animation row " .. rowIndex .. " needs valid numeric original AND replacement asset IDs.")
+                skinEditStatus:SetLabel("row " .. tostring(row.Type or rowIndex) .. " needs valid numeric original AND replacement asset IDs.")
                 return
             end
             if seenOriginalAnimations[originalId] then
-                skinEditStatus:SetLabel("Each original model animation ID can only appear once for this skin.")
+                skinEditStatus:SetLabel("Each original animation ID can only appear once for this skin.")
                 return
             end
             if seenReplacementAnimations[replacementId] then
-                skinEditStatus:SetLabel("Each model animation must have a different replacement ID.")
+                skinEditStatus:SetLabel("Each animation slot must have a different replacement ID.")
                 return
             end
             seenOriginalAnimations[originalId] = true
             seenReplacementAnimations[replacementId] = true
-            table.insert(modelAnimations, { OriginalId = originalId, ReplacementId = replacementId })
+            table.insert(modelAnimations, {
+                Type = row.Type or ("Animation " .. tostring(rowIndex)),
+                OriginalId = originalId,
+                ReplacementId = replacementId,
+            })
         end
     end
 
