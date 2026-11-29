@@ -61266,18 +61266,32 @@ local function watchWeaponAnimator(animator, firstPerson)
         -- actively moving and has a floor beneath them. It must also never
         -- take over while an Equip or Shoot replacement is active.
         if replacementSlot == "Sprint" then
+            -- Sprint always clears the custom idle first, even when a higher
+            -- priority action means sprint itself must not be substituted.
+            stopAnimatorReplacementTracks(animator, { Idle = true })
+
             if not isLocalPlayerMovingOnGround() then
                 pcall(function() track:Stop(0.05) end)
                 return
             end
+
             local currentTracks = activeReplacementTracks[animator]
             if currentTracks then
                 for _, record in pairs(currentTracks) do
                     local activeSlot = type(record) == "table" and record.Slot or ""
+                    local activeTrack = type(record) == "table" and record.Track or record
                     if activeSlot == "Equip" or activeSlot == "Shoot" then
-                        -- Leave the game's native sprint track alone; its
-                        -- normal Movement priority cannot cover Equip/Shoot.
+                        -- Do not substitute sprint while Equip/Shoot is active.
                         return
+                    elseif activeSlot == "Sprint" and activeTrack then
+                        local isPlaying = false
+                        pcall(function() isPlaying = activeTrack.IsPlaying end)
+                        if isPlaying then
+                            -- Repeated native sprint notifications must not
+                            -- reload/restart the replacement every time.
+                            pcall(function() track:Stop(0.05) end)
+                            return
+                        end
                     end
                 end
             end
@@ -61287,6 +61301,17 @@ local function watchWeaponAnimator(animator, firstPerson)
         local looped = track.Looped
         local speed = track.Speed
         local sourceId = normalizeModelAnimationId(sourceAnimation.AnimationId)
+
+        -- A previous replacement for this same source can be left behind if
+        -- the game rapidly recreates its source track. Stop it before storing
+        -- a new one so the active-track table cannot orphan older copies.
+        local existingTracks = activeReplacementTracks[animator]
+        local existingRecord = existingTracks and existingTracks[sourceId]
+        local existingTrack = type(existingRecord) == "table" and existingRecord.Track or existingRecord
+        if existingTrack then
+            pcall(function() existingTrack:Stop(0.05) end)
+            existingTracks[sourceId] = nil
+        end
 
         -- Apply the requested priority rules while allowing unrelated
         -- animation slots (for example Shoot) to coexist.
