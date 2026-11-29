@@ -49044,23 +49044,20 @@ local v116 = tbl17.a()
 local clientViewModel = tbl17.aS().ClientViewModel
 local viewModelAnimator = tbl17.aS().ViewModelAnimator
 
--- Stop all currently playing local viewmodel animations
-task.spawn(function()
-    while true do
-        local animator = viewModelAnimator
+local viewModelAnimator = tbl17.aS().ViewModelAnimator
 
-        if animator then
-            for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
-                pcall(function()
-                    track:Stop(0)
-                    track:AdjustWeight(0, 0)
-                end)
-            end
-        end
+print("ViewModelAnimator:", viewModelAnimator)
+print("Type:", typeof(viewModelAnimator))
 
-        task.wait(0.05)
+if typeof(viewModelAnimator) == "Instance" then
+    print("Class:", viewModelAnimator.ClassName)
+
+    if viewModelAnimator:IsA("Animator") then
+        print("Playing tracks:", #viewModelAnimator:GetPlayingAnimationTracks())
     end
-end)
+end
+
+print("Track cache:", viewModelAnimator and viewModelAnimator._animation_tracks)
 
 local tbl18 = {
 Play = function()
