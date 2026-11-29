@@ -637,7 +637,7 @@ task.spawn(function()
             end
         end
 
-        task.wait(0.1)
+        task.wait(0)
     end
 end)
 -- Main script continues
