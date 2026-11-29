@@ -59918,7 +59918,6 @@ local function saveSkinVisualOverrides()
                                 and type(pair.ReplacementId) == "string" and pair.OriginalId ~= ""
                                 and pair.ReplacementId ~= "" then
                                 table.insert(clean.ModelAnimations, {
-                                    Type = type(pair.Type) == "string" and pair.Type or nil,
                                     OriginalId = pair.OriginalId,
                                     ReplacementId = pair.ReplacementId,
                                 })
@@ -59980,7 +59979,6 @@ local function loadSkinVisualOverrides()
                                 and type(pair.ReplacementId) == "string" and pair.OriginalId ~= ""
                                 and pair.ReplacementId ~= "" then
                                 table.insert(clean.ModelAnimations, {
-                                    Type = type(pair.Type) == "string" and pair.Type or nil,
                                     OriginalId = pair.OriginalId,
                                     ReplacementId = pair.ReplacementId,
                                 })
@@ -60344,25 +60342,32 @@ local skinEditAnimationSpeed = skinEditSection:AddTextBox({
     Placeholder = "1",
 })
 local skinModelAnimationHeading = skinEditSection:AddLabel({
-    Label = "ANIMATION PRESETS - Idle / Sprint / Shoot / Inspect / Reload / Reload Empty",
+    Label = "WEAPON ANIMATION PRESETS - fill in only the animations you want to replace",
     TextColor = Color3.fromRGB(105, 190, 255),
 })
--- Fixed animation slots keep the editor organized around the common weapon
--- animation states rather than allowing an unbounded list of generic rows.
+-- Fixed named slots make the menu identify each common weapon animation.
+-- Each slot has one original asset ID and one replacement asset ID.
 local skinModelAnimationRows = {}
 local skinEditStatus
-local skinAnimationPresetTypes = { "Idle", "Sprint", "Shoot", "Inspect", "Reload", "Reload Empty" }
-for _, animationType in ipairs(skinAnimationPresetTypes) do
+local skinAnimationPresetSlots = {
+    "Idle",
+    "Sprint",
+    "Shoot",
+    "Inspect",
+    "Reload",
+    "Reload Empty",
+}
+for _, slotName in ipairs(skinAnimationPresetSlots) do
     local originalBox = skinEditSection:AddTextBox({
-        Label = animationType .. " - Original Animation ID",
-        Placeholder = "Original " .. animationType:lower() .. " animation ID",
+        Label = slotName .. " - Original Animation ID",
+        Placeholder = "Original " .. string.lower(slotName) .. " animation asset ID",
     })
     local replacementBox = skinEditSection:AddTextBox({
-        Label = animationType .. " - Replacement Animation ID",
-        Placeholder = "Replacement " .. animationType:lower() .. " animation ID",
+        Label = slotName .. " - Replacement Animation ID",
+        Placeholder = "Replacement " .. string.lower(slotName) .. " animation asset ID",
     })
     table.insert(skinModelAnimationRows, {
-        Type = animationType,
+        Slot = slotName,
         Original = originalBox,
         Replacement = replacementBox,
     })
@@ -60379,14 +60384,14 @@ local skinEditSave = skinEditSection:AddButton({
     Label = "Save All Skin Edits",
 })
 skinEditStatus = skinEditSection:AddLabel({
-    Label = "Edit skin names/icons and fill any of the six fixed animation slots. Leave unused slots blank.",
+    Label = "Edit skin names and icons. Animation presets are fixed: Idle, Sprint, Shoot, Inspect, Reload, and Reload Empty.",
     TextColor = Color3.fromRGB(105, 190, 255),
 })
 
 local queueRivalsSkinVisualScan
 
 -- Named preset manager: each preset stores a complete snapshot of all skin edits
--- (names, icons, extra source IDs, and the six typed animation slots).
+-- (names, icons, extra source IDs, and per-animation replacement pairs).
 local skinPresetSavePath = "kiciahook/rivals_v3/cosmetics/states/skin_edit_presets.json"
 local skinPresetNameBox = skinEditSection:AddTextBox({
     Label = "Preset Name",
@@ -60543,24 +60548,20 @@ local function applyCurrentSkinEdit()
             local originalId = normalizeSkinImage(originalRaw)
             local replacementId = normalizeSkinImage(replacementRaw)
             if not originalId or not replacementId then
-                skinEditStatus:SetLabel("row " .. tostring(row.Type or rowIndex) .. " needs valid numeric original AND replacement asset IDs.")
+                skinEditStatus:SetLabel(row.Slot .. " needs valid numeric original AND replacement animation asset IDs.")
                 return
             end
             if seenOriginalAnimations[originalId] then
-                skinEditStatus:SetLabel("Each original animation ID can only appear once for this skin.")
+                skinEditStatus:SetLabel("Each original model animation ID can only appear once for this skin.")
                 return
             end
             if seenReplacementAnimations[replacementId] then
-                skinEditStatus:SetLabel("Each animation slot must have a different replacement ID.")
+                skinEditStatus:SetLabel("Each model animation must have a different replacement ID.")
                 return
             end
             seenOriginalAnimations[originalId] = true
             seenReplacementAnimations[replacementId] = true
-            table.insert(modelAnimations, {
-                Type = row.Type or ("Animation " .. tostring(rowIndex)),
-                OriginalId = originalId,
-                ReplacementId = replacementId,
-            })
+            table.insert(modelAnimations, { Slot = row.Slot, OriginalId = originalId, ReplacementId = replacementId })
         end
     end
 
@@ -60643,7 +60644,7 @@ local function applyCurrentSkinEdit()
     local saved, saveError = saveSkinVisualOverrides()
     queueRivalsSkinVisualScan()
     if saved then
-        skinEditStatus:SetLabel("Applied and saved locally: " .. weaponName .. " / " .. originalName .. " (" .. #modelAnimations .. " model animation replacements).")
+        skinEditStatus:SetLabel("Applied and saved locally: " .. weaponName .. " / " .. originalName .. " (" .. #modelAnimations .. " named animation slots filled).")
     else
         skinEditStatus:SetLabel("Applied for this session, but could not save: " .. tostring(saveError))
     end
