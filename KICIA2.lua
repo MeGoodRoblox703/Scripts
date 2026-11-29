@@ -61221,28 +61221,57 @@ local function getWeaponNameForAnimator(animator, firstPerson)
         if current:IsA("Model") then
             local modelName = normalizeWeaponModelName(current.Name)
             if modelName ~= "" then
-                for weaponName, weaponSkins in pairs(skinVisualOverrides) do
-                    if normalizeWeaponModelName(weaponName) == modelName then
-                        return weaponName, nil, current
-                    end
+                local bestWeapon, bestSkinKey, bestDisplayName, bestLength = nil, nil, nil, 0
 
-                    -- Skin viewmodels commonly include both the weapon and
-                    -- cosmetic name. Only accept a skin when its full normalized
-                    -- name is actually present in the live model name.
+                -- The skin table key is the original skin/model name, while
+                -- entry.Name is the optional displayed skin name. A live
+                -- viewmodel can contain either one in its model name.
+                for weaponName, weaponSkins in pairs(skinVisualOverrides) do
                     if type(weaponSkins) == "table" then
-                        for skinName in pairs(weaponSkins) do
-                            local normalizedSkin = normalizeWeaponModelName(skinName)
-                            if normalizedSkin ~= "" and modelName:find(normalizedSkin, 1, true) then
-                                return weaponName, skinName, current
+                        for skinKey, entry in pairs(weaponSkins) do
+                            local keyName = normalizeWeaponModelName(skinKey)
+                            local displayName = type(entry) == "table"
+                                and type(entry.Name) == "string" and entry.Name ~= ""
+                                and entry.Name or skinKey
+                            local normalizedDisplay = normalizeWeaponModelName(displayName)
+
+                            local matchedLength = 0
+                            if keyName ~= "" and modelName:find(keyName, 1, true) then
+                                matchedLength = #keyName
+                            end
+                            if normalizedDisplay ~= "" and modelName:find(normalizedDisplay, 1, true)
+                                and #normalizedDisplay > matchedLength then
+                                matchedLength = #normalizedDisplay
+                            end
+
+                            -- Prefer the most specific skin-name match. This
+                            -- also avoids a short skin name matching another.
+                            if matchedLength > bestLength then
+                                bestWeapon = weaponName
+                                bestSkinKey = skinKey
+                                bestDisplayName = displayName
+                                bestLength = matchedLength
                             end
                         end
+                    end
+                end
+
+                if bestWeapon then
+                    return bestWeapon, bestSkinKey, current, bestDisplayName
+                end
+
+                -- Keep exact weapon identification for animation replacement,
+                -- but do not treat a plain weapon model as a skinned model.
+                for weaponName in pairs(skinVisualOverrides) do
+                    if normalizeWeaponModelName(weaponName) == modelName then
+                        return weaponName, nil, current, nil
                     end
                 end
             end
         end
         current = current.Parent
     end
-    return nil, nil, nil
+    return nil, nil, nil, nil
 end
 
 local function getWeaponAnimationReplacement(weaponName, animationId)
@@ -61394,13 +61423,13 @@ local function cleanupWeaponWorkspaceSounds(weaponName)
     end
 end
 
-local function playWeaponAnimationSoundEffects(weaponName, skinName, slotName, animationTrack)
+local function playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplayName, slotName, animationTrack)
     -- A missing skin match means this viewmodel is not the configured skin.
     -- Never create a sound for it.
     if type(skinName) ~= "string" or skinName == "" then return end
 
     local weaponKey = tostring(weaponName or "") .. "|" .. tostring(skinName)
-    local soundName = tostring(skinName) .. "_" .. tostring(slotName or "")
+    local soundName = tostring(skinDisplayName or skinName) .. "_" .. tostring(slotName or "")
     local generation = weaponSoundGeneration[weaponKey] or 0
     local animationStopped = false
     local trackSounds = {}
@@ -61594,7 +61623,7 @@ local function watchWeaponAnimator(animator, firstPerson)
 
         local sourceAnimation = track.Animation
         if not sourceAnimation then return end
-        local weaponName, skinName = getWeaponNameForAnimator(animator, firstPerson)
+        local weaponName, skinName, _, skinDisplayName = getWeaponNameForAnimator(animator, firstPerson)
         local replacementId, replacementSlot = getWeaponAnimationReplacement(weaponName, sourceAnimation.AnimationId)
         if not replacementId then return end
 
@@ -61717,7 +61746,7 @@ local function watchWeaponAnimator(animator, firstPerson)
         replacementTrack.Priority = replacementSlot == "Sprint" and Enum.AnimationPriority.Movement or priority
         replacementTrack.Looped = looped
         replacementTrack:Play(0.1, 1, speed)
-        playWeaponAnimationSoundEffects(weaponName, skinName, replacementSlot or "", replacementTrack)
+        playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplayName, replacementSlot or "", replacementTrack)
 
         -- Stop only the exact source track being replaced. Suppress the
         -- source-stopped cleanup for this intentional replacement stop.
