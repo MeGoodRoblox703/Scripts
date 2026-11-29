@@ -61051,6 +61051,7 @@ end
 local replacementAnimationCache = {}
 local allowedReplacementTracks = setmetatable({}, { __mode = "k" })
 local watchedWeaponAnimators = setmetatable({}, { __mode = "k" })
+local activeReplacementTracks = setmetatable({}, { __mode = "k" })
 
 local function getReplacementAnimation(replacementId)
     local animation = replacementAnimationCache[replacementId]
@@ -61062,6 +61063,16 @@ local function getReplacementAnimation(replacementId)
     return animation
 end
 
+local function stopPreviousReplacement(animator, exceptTrack)
+    local previousTrack = activeReplacementTracks[animator]
+    if previousTrack and previousTrack ~= exceptTrack then
+        pcall(function() previousTrack:Stop(0.05) end)
+    end
+    if previousTrack ~= exceptTrack then
+        activeReplacementTracks[animator] = nil
+    end
+end
+
 local function watchWeaponAnimator(animator, firstPerson)
     if watchedWeaponAnimators[animator] then return end
     watchedWeaponAnimators[animator] = true
@@ -61070,14 +61081,11 @@ local function watchWeaponAnimator(animator, firstPerson)
         local weaponName = getWeaponNameForAnimator(animator, firstPerson)
         if not weaponName then return end
 
-        -- A replacement track is the only track allowed to continue on this
-        -- weapon Animator. Do not touch any other weapon's Animator.
+        -- Replacement tracks are exclusive only with other replacement tracks
+        -- managed by this feature. Unrelated tracks are never stopped.
         if allowedReplacementTracks[track] then
-            for _, otherTrack in ipairs(animator:GetPlayingAnimationTracks()) do
-                if otherTrack ~= track then
-                    otherTrack:Stop(0.05)
-                end
-            end
+            stopPreviousReplacement(animator, track)
+            activeReplacementTracks[animator] = track
             return
         end
 
@@ -61085,28 +61093,25 @@ local function watchWeaponAnimator(animator, firstPerson)
         local replacementId = sourceAnimation
             and getWeaponAnimationReplacement(weaponName, sourceAnimation.AnimationId)
 
-        if replacementId then
-            local priority = track.Priority
-            local looped = track.Looped
-            local speed = track.Speed
+        -- Ignore animations that are not explicitly listed in this weapon's
+        -- ModelAnimations table. They must continue playing normally.
+        if not replacementId then return end
 
-            track:Stop(0.05)
-            for _, otherTrack in ipairs(animator:GetPlayingAnimationTracks()) do
-                otherTrack:Stop(0.05)
-            end
+        local priority = track.Priority
+        local looped = track.Looped
+        local speed = track.Speed
 
-            local replacementTrack = animator:LoadAnimation(getReplacementAnimation(replacementId))
-            allowedReplacementTracks[replacementTrack] = true
-            replacementTrack.Priority = priority
-            replacementTrack.Looped = looped
-            -- Start at the beginning with full weight. Copying the source
-            -- TimePosition can jump into the middle of a differently-timed
-            -- replacement and make the motion look incorrect.
-            replacementTrack:Play(0.1, 1, speed)
-        else
-            -- No matching row for this weapon: stop this animation only.
-            track:Stop(0.05)
-        end
+        -- Only replace the matching source track and any previous replacement
+        -- track. Do not stop idle, movement, or other unrelated animations.
+        track:Stop(0.05)
+        stopPreviousReplacement(animator, nil)
+
+        local replacementTrack = animator:LoadAnimation(getReplacementAnimation(replacementId))
+        allowedReplacementTracks[replacementTrack] = true
+        replacementTrack.Priority = priority
+        replacementTrack.Looped = looped
+        activeReplacementTracks[animator] = replacementTrack
+        replacementTrack:Play(0.1, 1, speed)
     end)
 end
 
