@@ -50259,9 +50259,14 @@ end
 
 -- Separate from the global Remove Weapon Motion option: this changes only
 -- the equipped item's procedural sprint spring and restores it on unequip.
-index2.SetAutomaticSprintingDisabled = function(arg, disabled)
+index2.SetAutomaticSprintingDisabled = function(arg, disabled, expectedEquippedItem)
 local fighterState = arg._fighterState
 local equippedItem = fighterState and fighterState:GetEquippedItem() or nil
+-- The skin detector passes the exact equipped item it matched. If the item
+-- changed between detection and application, do not touch the new weapon.
+if expectedEquippedItem ~= nil and equippedItem ~= expectedEquippedItem then
+    disabled = false
+end
 local previousItem = arg._automaticSprintItem
 
 if previousItem ~= equippedItem then
@@ -62098,33 +62103,133 @@ local function getWeaponNameForAnimator(animator, firstPerson)
     return nil, nil, nil, nil
 end
 
--- Automatically suppress ONLY the sprinting spring while a first-person
--- weapon model uses a skin that has at least one configured animation
--- replacement. Other weapon springs (recoil, bobbing, tilt, landing, etc.)
--- are deliberately left untouched.
+-- Resolve the actual configured skin on the live first-person model.
+-- Return the owning weapon key only when that exact skin has at least one
+-- usable animation replacement configured.
+local function getConfiguredAnimationSkinForModel(model)
+    if not model then return nil, nil end
+    local modelName = normalizeWeaponModelName(model.Name)
+    if modelName == "" then return nil, nil end
+
+    local bestWeapon, bestSkin, bestLength = nil, nil, 0
+    for weaponName, weaponSkins in pairs(skinVisualOverrides) do
+        if type(weaponSkins) == "table" then
+            for skinKey, entry in pairs(weaponSkins) do
+                if type(entry) == "table" and type(entry.ModelAnimations) == "table" then
+                    local displayName = type(entry.Name) == "string" and entry.Name ~= ""
+                        and entry.Name or tostring(skinKey)
+                    local keyName = normalizeWeaponModelName(skinKey)
+                    local displayNormalized = normalizeWeaponModelName(displayName)
+                    local matchedLength = 0
+                    if keyName ~= "" and modelName:find(keyName, 1, true) then
+                        matchedLength = #keyName
+                    end
+                    if displayNormalized ~= "" and modelName:find(displayNormalized, 1, true)
+                        and #displayNormalized > matchedLength then
+                        matchedLength = #displayNormalized
+                    end
+
+                    local hasReplacement = false
+                    for _, pair in ipairs(entry.ModelAnimations) do
+                        if type(pair) == "table"
+                            and normalizeModelAnimationId(pair.OriginalId)
+                            and normalizeModelAnimationId(pair.ReplacementId) then
+                            hasReplacement = true
+                            break
+                        end
+                    end
+
+                    if hasReplacement and matchedLength > bestLength then
+                        bestWeapon = tostring(weaponName)
+                        bestSkin = tostring(skinKey)
+                        bestLength = matchedLength
+                    end
+                end
+            end
+        end
+    end
+    return bestWeapon, bestSkin
+end
+
+-- The skin is identified by a child Model INSIDE FirstPerson. Do not assume
+-- that the first Model child is the weapon: scan all descendant Models and
+-- select the most specific configured skin-name match.
+local function getConfiguredSkinModelInsideFirstPerson()
+    local viewModels = workspace:FindFirstChild("ViewModels")
+    local firstPerson = viewModels and viewModels:FindFirstChild("FirstPerson")
+    if not firstPerson then
+        return nil, nil, nil
+    end
+
+    local bestModel, bestWeapon, bestSkin, bestLength = nil, nil, nil, 0
+    for _, descendant in ipairs(firstPerson:GetDescendants()) do
+        if descendant:IsA("Model") then
+            local weaponName, skinName = getConfiguredAnimationSkinForModel(descendant)
+            if weaponName and skinName then
+                local modelName = normalizeWeaponModelName(descendant.Name)
+                local skinKey = normalizeWeaponModelName(skinName)
+                local matchedLength = skinKey ~= "" and modelName:find(skinKey, 1, true)
+                    and #skinKey or 0
+
+                -- Also account for configured display names when they are
+                -- what appears in the live model name.
+                local skins = skinVisualOverrides[weaponName]
+                local entry = skins and skins[skinName]
+                local displayName = type(entry) == "table" and entry.Name or nil
+                local displayKey = normalizeWeaponModelName(displayName)
+                if displayKey ~= "" and modelName:find(displayKey, 1, true) then
+                    matchedLength = math.max(matchedLength, #displayKey)
+                end
+
+                if matchedLength > bestLength then
+                    bestModel = descendant
+                    bestWeapon = weaponName
+                    bestSkin = skinName
+                    bestLength = matchedLength
+                end
+            end
+        end
+    end
+
+    return bestModel, bestWeapon, bestSkin
+end
+
+-- Automatically suppress ONLY the sprinting spring while the configured
+-- skin is the visible first-person model AND its matching weapon item is
+-- the exact item currently equipped in the local FighterState.
 local automaticAnimationMotionOverride = false
 
 local function updateAutomaticAnimationMotionOverride()
-    local currentViewModel = getCurrentFirstPersonViewModel()
-    local shouldOverride = modelHasConfiguredAnimationReplacement(currentViewModel)
+    -- This is the actual skin-named Model found under FirstPerson, not an
+    -- assumed first child and not a name guessed from the FighterState item.
+    local skinModel, matchedWeaponName, matchedSkinName =
+        getConfiguredSkinModelInsideFirstPerson()
+    local shouldOverride = skinModel ~= nil
+        and matchedWeaponName ~= nil
+        and matchedSkinName ~= nil
     automaticAnimationMotionOverride = shouldOverride
 
-    -- The live Roblox Model is only the visual representation. The actual
-    -- procedural spring is a Lua field on the equipped FighterState item's
-    -- ViewModel table, which is what KICIA's MotionDisabler uses internally.
-    -- Route the skin decision to that exact equipped item through the
-    -- existing MotionDisabler instances instead of searching Model descendants.
     local registry = tbl17.cache.AutomaticSprintMotionDisablers
     local localPlayer = game:GetService("Players").LocalPlayer
     if registry then
         for disabler in pairs(registry) do
             local fighterState = disabler and disabler._fighterState
-            -- Do not touch remote players' item springs; this is a local
-            -- first-person visual-only correction.
             if fighterState and fighterState.Player == localPlayer
                 and disabler.SetAutomaticSprintingDisabled then
+                -- The skin-named first-person Model is the authoritative
+                -- equipped-gun check. Apply only to the local FighterState's
+                -- current equipped item, passing its identity so a weapon
+                -- swap between detection and application cannot affect the
+                -- newly equipped item accidentally.
+                local equippedItem = fighterState:GetEquippedItem()
+                local isVisibleSkinOnEquippedGun = shouldOverride
+                    and equippedItem ~= nil
+
                 pcall(function()
-                    disabler:SetAutomaticSprintingDisabled(shouldOverride)
+                    disabler:SetAutomaticSprintingDisabled(
+                        isVisibleSkinOnEquippedGun,
+                        equippedItem
+                    )
                 end)
             end
         end
@@ -62132,7 +62237,7 @@ local function updateAutomaticAnimationMotionOverride()
 end
 
 -- Viewmodels are recreated during equips, so watch the live FirstPerson
--- model continuously and update only when the matching state changes.
+-- model and the FighterState equipped-item identity together.
 task.spawn(function()
     while true do
         pcall(updateAutomaticAnimationMotionOverride)
