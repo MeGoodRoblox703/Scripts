@@ -606,6 +606,7 @@ local v86 = {
     [200] = 26,
 }
 
+-- Animation replacement is handled by the per-weapon table watcher below.
 
 -- Main script continues
 --  Environment Kicia's modules expect: the module table and the aliases its
@@ -60987,197 +60988,141 @@ task.spawn(function()
 end)
 
 
--- Local viewmodel-only animation replacement.
--- Never intercept enemy, NPC, or character animation loads.
-
-local function normalizeModelAnimationId(value)
-    value = tostring(value or "")
-    local digits = value:match("rbxassetid://(%d+)") or value:match("^(%d+)$")
-    return digits and ("rbxassetid://" .. digits) or nil
-end
-
---========================================================
--- FIRST-PERSON WEAPON ANIMATION REPLACER
---========================================================
+-- Local first-person animation replacement, scoped to the matching weapon.
+-- Only animations on the matched weapon's own Animator are affected.
 
 local function normalizeModelAnimationId(value)
     value = tostring(value or "")
     local digits = value:match("rbxassetid://(%d+)")
         or value:match("^(%d+)$")
-
     return digits and ("rbxassetid://" .. digits) or nil
 end
 
-local function getSkinModelAnimationReplacement(animationId)
-    local normalized = normalizeModelAnimationId(animationId)
-    if not normalized then return nil end
+local function normalizeWeaponModelName(value)
+    return tostring(value or ""):lower():gsub("[^%w]", "")
+end
 
-    for _, skins in pairs(skinVisualOverrides) do
-        if type(skins) == "table" then
-            for _, entry in pairs(skins) do
-                if type(entry) == "table"
-                    and type(entry.ModelAnimations) == "table" then
+local function getFirstPersonRoot()
+    local viewModels = workspace:FindFirstChild("ViewModels")
+    return viewModels and viewModels:FindFirstChild("FirstPerson", true)
+end
 
-                    for _, pair in ipairs(entry.ModelAnimations) do
-                        local originalId =
-                            normalizeModelAnimationId(pair.OriginalId)
-
-                        local replacementId =
-                            normalizeModelAnimationId(pair.ReplacementId)
-
-                        if originalId == normalized and replacementId then
-                            return replacementId
-                        end
+-- Find a weapon key by matching an ancestor Model name to the configured
+-- weapon name. Exact normalized matches prevent one gun's table affecting another.
+local function getWeaponNameForAnimator(animator, firstPerson)
+    local current = animator and animator.Parent
+    while current and current ~= firstPerson do
+        if current:IsA("Model") then
+            local modelName = normalizeWeaponModelName(current.Name)
+            if modelName ~= "" then
+                for weaponName in pairs(skinVisualOverrides) do
+                    if normalizeWeaponModelName(weaponName) == modelName then
+                        return weaponName
                     end
                 end
             end
         end
+        current = current.Parent
     end
-
     return nil
 end
 
-
---========================================================
--- FIRST-PERSON WEAPON ANIMATION REPLACER
--- CONNECTED TO SKIN MODEL ANIMATION TABLE
---========================================================
-
-local replacementAnimationCache = {}
-local allowedReplacementTracks = setmetatable({}, { __mode = "k" })
-local animatorConnections = {}
-
-local function getReplacementAnimation(animationId)
-    local replacementId = getSkinModelAnimationReplacement(animationId)
-    if not replacementId then
+local function getWeaponAnimationReplacement(weaponName, animationId)
+    local normalized = normalizeModelAnimationId(animationId)
+    local weaponSkins = weaponName and skinVisualOverrides[weaponName]
+    if not normalized or type(weaponSkins) ~= "table" then
         return nil
     end
 
-    if not replacementAnimationCache[replacementId] then
-        local animation = Instance.new("Animation")
+    for _, entry in pairs(weaponSkins) do
+        if type(entry) == "table" and type(entry.ModelAnimations) == "table" then
+            for _, pair in ipairs(entry.ModelAnimations) do
+                local originalId = normalizeModelAnimationId(pair.OriginalId)
+                local replacementId = normalizeModelAnimationId(pair.ReplacementId)
+                if originalId == normalized and replacementId then
+                    return replacementId
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local replacementAnimationCache = {}
+local allowedReplacementTracks = setmetatable({}, { __mode = "k" })
+local watchedWeaponAnimators = setmetatable({}, { __mode = "k" })
+
+local function getReplacementAnimation(replacementId)
+    local animation = replacementAnimationCache[replacementId]
+    if not animation then
+        animation = Instance.new("Animation")
         animation.AnimationId = replacementId
         replacementAnimationCache[replacementId] = animation
     end
-
-    return replacementAnimationCache[replacementId]
+    return animation
 end
 
-local function startReplacement(animator, originalTrack, replacement)
-    local priority = originalTrack.Priority
-    local looped = originalTrack.Looped
-    local speed = originalTrack.Speed
-    local weight = originalTrack.WeightCurrent
+local function watchWeaponAnimator(animator, firstPerson)
+    if watchedWeaponAnimators[animator] then return end
+    watchedWeaponAnimators[animator] = true
 
-    originalTrack:Stop(0)
+    animator.AnimationPlayed:Connect(function(track)
+        local weaponName = getWeaponNameForAnimator(animator, firstPerson)
+        if not weaponName then return end
 
-    -- Stop every other animation on this animator.
-    for _, playingTrack in ipairs(animator:GetPlayingAnimationTracks()) do
-        if playingTrack ~= originalTrack then
-            playingTrack:Stop(0)
-        end
-    end
-
-    local newTrack = animator:LoadAnimation(replacement)
-    allowedReplacementTracks[newTrack] = true
-
-    newTrack.Priority = priority
-    newTrack.Looped = looped
-    newTrack:Play(0, weight, speed)
-end
-
-local function watchAnimator(animator)
-    if animatorConnections[animator] then
-        return
-    end
-
-    animatorConnections[animator] = animator.AnimationPlayed:Connect(function(track)
+        -- A replacement track is the only track allowed to continue on this
+        -- weapon Animator. Do not touch any other weapon's Animator.
         if allowedReplacementTracks[track] then
-            -- This is one of our replacement animations.
             for _, otherTrack in ipairs(animator:GetPlayingAnimationTracks()) do
                 if otherTrack ~= track then
-                    otherTrack:Stop(0)
+                    otherTrack:Stop(0.05)
                 end
             end
             return
         end
 
-        local animation = track.Animation
-        local replacement = animation
-            and getReplacementAnimation(animation.AnimationId)
+        local sourceAnimation = track.Animation
+        local replacementId = sourceAnimation
+            and getWeaponAnimationReplacement(weaponName, sourceAnimation.AnimationId)
 
-        if replacement then
-            startReplacement(animator, track, replacement)
+        if replacementId then
+            local priority = track.Priority
+            local looped = track.Looped
+            local speed = track.Speed
+
+            track:Stop(0.05)
+            for _, otherTrack in ipairs(animator:GetPlayingAnimationTracks()) do
+                otherTrack:Stop(0.05)
+            end
+
+            local replacementTrack = animator:LoadAnimation(getReplacementAnimation(replacementId))
+            allowedReplacementTracks[replacementTrack] = true
+            replacementTrack.Priority = priority
+            replacementTrack.Looped = looped
+            -- Start at the beginning with full weight. Copying the source
+            -- TimePosition can jump into the middle of a differently-timed
+            -- replacement and make the motion look incorrect.
+            replacementTrack:Play(0.1, 1, speed)
         else
-            -- No table entry: stop the animation.
-            track:Stop(0)
+            -- No matching row for this weapon: stop this animation only.
+            track:Stop(0.05)
         end
     end)
 end
 
 task.spawn(function()
     while true do
-        local viewModels = workspace:FindFirstChild("ViewModels")
-        local firstPerson = viewModels
-            and viewModels:FindFirstChild("FirstPerson", true)
-
+        local firstPerson = getFirstPersonRoot()
         if firstPerson then
-            for _, obj in ipairs(firstPerson:GetDescendants()) do
-                if obj:IsA("Animator") then
-                    watchAnimator(obj)
+            for _, object in ipairs(firstPerson:GetDescendants()) do
+                if object:IsA("Animator") then
+                    watchWeaponAnimator(object, firstPerson)
                 end
             end
         end
-
-        task.wait(0)
+        task.wait(0.25)
     end
 end)
-
-K.onUnload(function()
-    for _, animation in pairs(replacementAnimationCache) do
-        animation:Destroy()
-    end
-
-    table.clear(replacementAnimationCache)
-end)
-
-
--- Only intercept animations loaded by the local first-person viewmodel.
-local Players = game:GetService("Players")
-local LocalPlayer = Players.LocalPlayer
-
-local function isLocalFirstPersonAnimator(animator)
-    if not animator or not animator:IsA("Animator") then
-        return false
-    end
-
-    local firstPerson = workspace:FindFirstChild("ViewModels")
-    firstPerson = firstPerson and firstPerson:FindFirstChild("FirstPerson")
-
-    if not firstPerson then return false end
-
-    local current = animator.Parent
-
-    while current and current ~= firstPerson do
-        if current:IsA("Model")
-            and current.Name:find(LocalPlayer.Name, 1, true) then
-            return true
-        end
-
-        current = current.Parent
-    end
-
-    return false
-end
-
-local Players = game:GetService("Players")
-local LocalPlayer = Players.LocalPlayer
-
-local replacementObjects = getgenv().KiciaSkinAnimReplacementObjects
-if type(replacementObjects) ~= "table" then
-    replacementObjects = {}
-    getgenv().KiciaSkinAnimReplacementObjects = replacementObjects
-end
-
 
 v134 = v123:AddTextBox({ Label = "Search Skins" })
 v135 = v123:AddSkinChanger({ HeightMode = "Fill", State = "Loading" })
