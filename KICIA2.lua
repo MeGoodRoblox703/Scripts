@@ -61415,10 +61415,21 @@ local function cleanupWeaponWorkspaceSounds(weaponName)
 
     -- Also catch an instance that was parented before it could be registered
     -- or whose local tracking table was already cleared.
-    for _, instance in ipairs(workspace:GetDescendants()) do
-        if instance:IsA("Sound") and instance:GetAttribute("AnimationSoundKey") == key then
-            pcall(function() instance:Stop() end)
-            pcall(function() instance:Destroy() end)
+    local roots = { workspace }
+    local camera = workspace.CurrentCamera
+    if camera and camera ~= workspace then
+        table.insert(roots, camera)
+    end
+    local seen = {}
+    for _, root in ipairs(roots) do
+        for _, instance in ipairs(root:GetDescendants()) do
+            if not seen[instance] then
+                seen[instance] = true
+                if instance:IsA("Sound") and instance:GetAttribute("AnimationSoundKey") == key then
+                    pcall(function() instance:Stop() end)
+                    pcall(function() instance:Destroy() end)
+                end
+            end
         end
     end
 end
@@ -61606,13 +61617,33 @@ local function watchWeaponAnimator(animator, firstPerson)
     -- Watch the viewmodel itself as well as the Animator. In some game builds
     -- the Animator remains parented while its model is removed/reparented.
     if trackedViewModel then
-        trackedViewModel.AncestryChanged:Connect(function(_, parent)
-            if parent == nil then onViewModelRemoved() end
+        trackedViewModel.AncestryChanged:Connect(function()
+            -- A viewmodel is often reparented directly instead of being
+            -- destroyed. Treat leaving the active first-person root as
+            -- unequipping, even when the new Parent is not nil.
+            if not trackedViewModel:IsDescendantOf(firstPerson) then
+                onViewModelRemoved()
+            end
         end)
     end
     animator.AncestryChanged:Connect(function(_, parent)
         if parent == nil then onViewModelRemoved() end
     end)
+
+    -- AncestryChanged can fire before the reparent is fully settled in some
+    -- cases. Poll the cached model as a fallback so lingering Workspace
+    -- sounds are still removed when the weapon leaves the viewmodel root.
+    if trackedViewModel and firstPerson then
+        task.spawn(function()
+            while not cleanedUp do
+                if not trackedViewModel:IsDescendantOf(firstPerson) then
+                    onViewModelRemoved()
+                    break
+                end
+                task.wait(0.05)
+            end
+        end)
+    end
 
     animator.AnimationPlayed:Connect(function(track)
         if allowedReplacementTracks[track] then
