@@ -61090,6 +61090,9 @@ end
 local replacementAnimationCache = {}
 local allowedReplacementTracks = setmetatable({}, { __mode = "k" })
 local watchedWeaponAnimators = setmetatable({}, { __mode = "k" })
+-- Keep replacement tracks by their original animation ID. This allows idle,
+-- equip, and other different animations to coexist, while preventing a stale
+-- copy of the same animation from stacking on a later equip.
 local activeReplacementTracks = setmetatable({}, { __mode = "k" })
 
 local function getReplacementAnimation(replacementId)
@@ -61102,19 +61105,27 @@ local function getReplacementAnimation(replacementId)
     return animation
 end
 
-local function stopPreviousReplacement(animator, exceptTrack)
-    local previousTrack = activeReplacementTracks[animator]
-    if previousTrack and previousTrack ~= exceptTrack then
-        pcall(function() previousTrack:Stop(0.05) end)
+local function stopAnimatorReplacementTracks(animator)
+    local tracks = activeReplacementTracks[animator]
+    if not tracks then return end
+    for sourceId, replacementTrack in pairs(tracks) do
+        if replacementTrack then
+            pcall(function() replacementTrack:Stop(0.05) end)
+        end
+        tracks[sourceId] = nil
     end
-    if previousTrack ~= exceptTrack then
-        activeReplacementTracks[animator] = nil
-    end
+    activeReplacementTracks[animator] = nil
 end
 
 local function watchWeaponAnimator(animator, firstPerson)
     if watchedWeaponAnimators[animator] then return end
     watchedWeaponAnimators[animator] = true
+
+    animator.AncestryChanged:Connect(function(_, parent)
+        if parent == nil then
+            stopAnimatorReplacementTracks(animator)
+        end
+    end)
 
     animator.AnimationPlayed:Connect(function(track)
         if allowedReplacementTracks[track] then
@@ -61132,6 +61143,20 @@ local function watchWeaponAnimator(animator, firstPerson)
         local priority = track.Priority
         local looped = track.Looped
         local speed = track.Speed
+        local sourceId = normalizeModelAnimationId(sourceAnimation.AnimationId)
+
+        -- Replace an older copy of this same source animation only. Do not
+        -- stop other replacements (for example, an idle while equip plays).
+        local tracks = activeReplacementTracks[animator]
+        if not tracks then
+            tracks = {}
+            activeReplacementTracks[animator] = tracks
+        end
+        local previousTrack = tracks[sourceId]
+        if previousTrack then
+            pcall(function() previousTrack:Stop(0.05) end)
+            tracks[sourceId] = nil
+        end
 
         -- Stop only the exact source track being replaced. Unrelated tracks
         -- (including idle, movement, and other weapon animations) are untouched.
@@ -61142,6 +61167,13 @@ local function watchWeaponAnimator(animator, firstPerson)
         end)
         if not ok or not replacementTrack then return end
         allowedReplacementTracks[replacementTrack] = true
+        tracks[sourceId] = replacementTrack
+        replacementTrack.Stopped:Connect(function()
+            local currentTracks = activeReplacementTracks[animator]
+            if currentTracks and currentTracks[sourceId] == replacementTrack then
+                currentTracks[sourceId] = nil
+            end
+        end)
         replacementTrack.Priority = priority
         replacementTrack.Looped = looped
         replacementTrack:Play(0.1, 1, speed)
