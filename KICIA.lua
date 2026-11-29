@@ -357,17 +357,11 @@ local function cleanItem(o)
     elseif t == "thread" then pcall(task.cancel, o)
     elseif type(o) == "function" then pcall(o)
     elseif type(o) == "table" then
-        --  some objects (Kicia's signal connections) error on unknown fields
-        local function member(k)
-            local ok, v = pcall(function() return o[k] end)
-            return ok and type(v) == "function" and v or nil
+        -- Avoid probing unsupported connection properties.
+        local disconnect = rawget(o, "Disconnect")
+        if type(disconnect) == "function" then
+            pcall(disconnect, o)
         end
-        local cancel, getStatus = member("cancel"), member("getStatus")
-        if cancel and getStatus then pcall(cancel, o); return end
-        local destroy = member("Destroy")
-        if destroy then pcall(destroy, o); return end
-        local disconnect = member("Disconnect")
-        if disconnect then pcall(disconnect, o) end
     end
 end
 function Trove:Add(o) table.insert(self._items, o); return o end
@@ -61066,59 +61060,6 @@ local function isLocalFirstPersonAnimator(animator)
     end
 
     return false
-end
-
-local hookFunction = getgenv().hookmetamethod
-local getMethod = getgenv().getnamecallmethod
-local newClosure = getgenv().newcclosure or function(f) return f end
-
-if type(hookFunction) == "function"
-    and type(getMethod) == "function"
-    and not getgenv().KiciaAnimationHookInstalled then
-
-    getgenv().KiciaAnimationHookInstalled = true
-
-    local oldNamecall
-
-    oldNamecall = hookFunction(game, "__namecall", newClosure(function(self, ...)
-        if getMethod() == "LoadAnimation"
-            and typeof(self) == "Instance"
-            and self:IsA("Animator")
-            and isLocalFirstPersonAnimator(self) then
-
-            local args = table.pack(...)
-            local animation = args[1]
-
-            if typeof(animation) == "Instance"
-                and animation:IsA("Animation") then
-
-                local originalId = animation.AnimationId
-                local replacementId =
-                    getSkinModelAnimationReplacement(originalId)
-
-                if replacementId then
-                    animation.AnimationId = replacementId
-
-                    local results = table.pack(
-                        oldNamecall(self, table.unpack(args, 1, args.n))
-                    )
-
-                    animation.AnimationId = originalId
-
-                    print("[KICIA Animation] Replaced",
-                        originalId, "->", replacementId)
-
-                    return table.unpack(results, 1, results.n)
-                end
-            end
-        end
-
-        return oldNamecall(self, ...)
-    end))
-
-    print("[KICIA Animation] First-person replacement hook installed.")
-else
-    warn("[KICIA Animation] Animation hook unavailable or already installed.")
 end
 
 local Players = game:GetService("Players")
