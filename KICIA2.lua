@@ -61385,6 +61385,16 @@ local function getWeaponAnimationSoundEffects(weaponName, wantedSlot)
     return {}
 end
 
+local function cleanupWeaponWorkspaceSounds(weaponName)
+    local targetWeapon = tostring(weaponName or "")
+    for _, instance in ipairs(workspace:GetDescendants()) do
+        if instance:IsA("Sound") and instance:GetAttribute("AnimationSoundWeapon") == targetWeapon then
+            pcall(function() instance:Stop() end)
+            instance:Destroy()
+        end
+    end
+end
+
 local function playWeaponAnimationSoundEffects(weaponName, slotName, animationTrack)
     local soundName = tostring(slotName)
     local animationStopped = false
@@ -61439,6 +61449,7 @@ local function playWeaponAnimationSoundEffects(weaponName, slotName, animationTr
 
         local sound = Instance.new("Sound")
         sound.Name = soundName
+        sound:SetAttribute("AnimationSoundWeapon", tostring(weaponName or ""))
         sound.SoundId = soundId
         sound.Volume = 1
         sound.PlaybackSpeed = math.clamp(tonumber(effect.Speed) or 1, 0.05, 5)
@@ -61568,9 +61579,15 @@ end
 local function watchWeaponAnimator(animator, firstPerson)
     if watchedWeaponAnimators[animator] then return end
     watchedWeaponAnimators[animator] = true
+    -- Cache the weapon identity while the animator is still inside its model;
+    -- once unequipped, its ancestry may already be gone when the event fires.
+    local trackedWeaponName = getWeaponNameForAnimator(animator, firstPerson)
 
     animator.AncestryChanged:Connect(function(_, parent)
         if parent == nil then
+            -- The weapon viewmodel/animator is being removed (unequipped).
+            -- Stop every sound created for this weapon, regardless of slot.
+            cleanupWeaponWorkspaceSounds(trackedWeaponName)
             stopAnimatorReplacementTracks(animator)
         end
     end)
