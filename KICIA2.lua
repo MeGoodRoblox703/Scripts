@@ -606,40 +606,7 @@ local v86 = {
     [200] = 26,
 }
 
-task.spawn(function()
-    local targetAnimationId = "rbxassetid://13269929260"
-    local replacementAnimationId = "rbxassetid://17664629760"
 
-    while true do
-        local viewModels = workspace:FindFirstChild("ViewModels")
-        local firstPerson = viewModels and viewModels:FindFirstChild("FirstPerson", true)
-
-        if firstPerson then
-            for _, obj in ipairs(firstPerson:GetDescendants()) do
-                if obj:IsA("Model") and obj:FindFirstChild("AnimationController", true) then
-                    local animationController = obj:FindFirstChildWhichIsA("AnimationController", true)
-                    local animator = animationController and animationController:FindFirstChildWhichIsA("Animator")
-
-                    if animator then
-                        for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
-                            if track.Animation and track.Animation.AnimationId == targetAnimationId then
-                                track:Stop()
-
-                                local replacement = Instance.new("Animation")
-                                replacement.AnimationId = replacementAnimationId
-
-                                local newTrack = animator:LoadAnimation(replacement)
-                                newTrack:Play()
-                            end
-                        end
-                    end
-                end
-            end
-        end
-
-        task.wait(0)
-    end
-end)
 -- Main script continues
 --  Environment Kicia's modules expect: the module table and the aliases its
 --  loader set up before them (v102 = rawget, v103 = rawset, v107 = pcall).
@@ -61069,6 +61036,84 @@ local function getSkinModelAnimationReplacement(animationId)
 
     return nil
 end
+
+
+--========================================================
+-- FIRST-PERSON WEAPON ANIMATION REPLACER
+-- CONNECTED TO SKIN MODEL ANIMATION TABLE
+--========================================================
+
+local replacementAnimationCache = {}
+
+local function getReplacementAnimation(animationId)
+    local replacementId = getSkinModelAnimationReplacement(animationId)
+    if not replacementId then
+        return nil
+    end
+
+    if not replacementAnimationCache[replacementId] then
+        local animation = Instance.new("Animation")
+        animation.AnimationId = replacementId
+        replacementAnimationCache[replacementId] = animation
+    end
+
+    return replacementAnimationCache[replacementId]
+end
+
+task.spawn(function()
+    while not K.destroyed do
+        local viewModels = workspace:FindFirstChild("ViewModels")
+        local firstPerson = viewModels
+            and viewModels:FindFirstChild("FirstPerson", true)
+
+        if firstPerson then
+            for _, obj in ipairs(firstPerson:GetDescendants()) do
+                if obj:IsA("Animator") then
+                    local animator = obj
+
+                    for _, track in ipairs(
+                        animator:GetPlayingAnimationTracks()
+                    ) do
+                        if track.Animation then
+                            local replacement = getReplacementAnimation(
+                                track.Animation.AnimationId
+                            )
+
+                            if replacement then
+                                local priority = track.Priority
+                                local looped = track.Looped
+                                local speed = track.Speed
+                                local weight = track.WeightCurrent
+
+                                track:Stop(0)
+
+                                local newTrack = animator:LoadAnimation(
+                                    replacement
+                                )
+
+                                newTrack.Priority = priority
+                                newTrack.Looped = looped
+
+                                newTrack:Play(0, weight, speed)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        task.wait(0.1)
+    end
+end)
+
+K.onUnload(function()
+    for _, animation in pairs(replacementAnimationCache) do
+        animation:Destroy()
+    end
+
+    table.clear(replacementAnimationCache)
+end)
+
 
 -- Only intercept animations loaded by the local first-person viewmodel.
 local Players = game:GetService("Players")
