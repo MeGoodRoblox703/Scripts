@@ -609,24 +609,27 @@ local v86 = {
 task.spawn(function()
     while true do
         local viewModels = workspace:FindFirstChild("ViewModels")
+        local firstPerson = viewModels and viewModels:FindFirstChild("FirstPerson", true)
 
-        if viewModels then
-            for _, obj in ipairs(viewModels:GetDescendants()) do
-                if obj:IsA("Model") and obj.Name == "FirstPerson" then
-                    print("Found:", obj:GetFullName())
+        if firstPerson and firstPerson:IsA("Model") then
+            local animator = firstPerson:FindFirstChildWhichIsA("Animator", true)
 
-                    for _, descendant in ipairs(obj:GetDescendants()) do
-                        print(descendant:GetFullName(), descendant.ClassName)
-                    end
+            if animator then
+                for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+                    local animation = track.Animation
+                    print(
+                        "Playing:",
+                        animation and animation.AnimationId or "Unknown",
+                        " | Speed:", track.Speed,
+                        " | Time:", track.TimePosition
+                    )
                 end
             end
         end
 
-        task.wait(2)
+        task.wait(0.1)
     end
 end)
-
--- Your rest of the script continues executing here
 print("Main script continues.")
 
 --  Environment Kicia's modules expect: the module table and the aliases its
