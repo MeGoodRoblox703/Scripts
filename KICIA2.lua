@@ -61044,6 +61044,8 @@ end
 --========================================================
 
 local replacementAnimationCache = {}
+local allowedReplacementTracks = setmetatable({}, { __mode = "k" })
+local animatorConnections = {}
 
 local function getReplacementAnimation(animationId)
     local replacementId = getSkinModelAnimationReplacement(animationId)
@@ -61060,8 +61062,60 @@ local function getReplacementAnimation(animationId)
     return replacementAnimationCache[replacementId]
 end
 
+local function startReplacement(animator, originalTrack, replacement)
+    local priority = originalTrack.Priority
+    local looped = originalTrack.Looped
+    local speed = originalTrack.Speed
+    local weight = originalTrack.WeightCurrent
+
+    originalTrack:Stop(0)
+
+    -- Stop every other animation on this animator.
+    for _, playingTrack in ipairs(animator:GetPlayingAnimationTracks()) do
+        if playingTrack ~= originalTrack then
+            playingTrack:Stop(0)
+        end
+    end
+
+    local newTrack = animator:LoadAnimation(replacement)
+    allowedReplacementTracks[newTrack] = true
+
+    newTrack.Priority = priority
+    newTrack.Looped = looped
+    newTrack:Play(0, weight, speed)
+end
+
+local function watchAnimator(animator)
+    if animatorConnections[animator] then
+        return
+    end
+
+    animatorConnections[animator] = animator.AnimationPlayed:Connect(function(track)
+        if allowedReplacementTracks[track] then
+            -- This is one of our replacement animations.
+            for _, otherTrack in ipairs(animator:GetPlayingAnimationTracks()) do
+                if otherTrack ~= track then
+                    otherTrack:Stop(0)
+                end
+            end
+            return
+        end
+
+        local animation = track.Animation
+        local replacement = animation
+            and getReplacementAnimation(animation.AnimationId)
+
+        if replacement then
+            startReplacement(animator, track, replacement)
+        else
+            -- No table entry: stop the animation.
+            track:Stop(0)
+        end
+    end)
+end
+
 task.spawn(function()
-    while not K.destroyed do
+    while true do
         local viewModels = workspace:FindFirstChild("ViewModels")
         local firstPerson = viewModels
             and viewModels:FindFirstChild("FirstPerson", true)
@@ -61069,40 +61123,12 @@ task.spawn(function()
         if firstPerson then
             for _, obj in ipairs(firstPerson:GetDescendants()) do
                 if obj:IsA("Animator") then
-                    local animator = obj
-
-                    for _, track in ipairs(
-                        animator:GetPlayingAnimationTracks()
-                    ) do
-                        if track.Animation then
-                            local replacement = getReplacementAnimation(
-                                track.Animation.AnimationId
-                            )
-
-                            if replacement then
-                                local priority = track.Priority
-                                local looped = track.Looped
-                                local speed = track.Speed
-                                local weight = track.WeightCurrent
-
-                                track:Stop(0)
-
-                                local newTrack = animator:LoadAnimation(
-                                    replacement
-                                )
-
-                                newTrack.Priority = priority
-                                newTrack.Looped = looped
-
-                                newTrack:Play(0, weight, speed)
-                            end
-                        end
-                    end
+                    watchAnimator(obj)
                 end
             end
         end
 
-        task.wait(0.1)
+        task.wait(0)
     end
 end)
 
