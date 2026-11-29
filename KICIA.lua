@@ -60741,13 +60741,20 @@ end
 
 local function getSkinModelAnimationReplacement(animationId)
     local normalized = normalizeModelAnimationId(animationId)
-    if not normalized then return nil end
+    print("[Kicia][AnimDebug] Looking up animation ID:", tostring(animationId), "normalized:", tostring(normalized))
+    if not normalized then
+        warn("[Kicia][AnimDebug] Animation ID could not be normalized; skipping lookup.")
+        return nil
+    end
 
     local Players = game:GetService("Players")
     local player = Players.LocalPlayer
     local playerGui = player and player:FindFirstChildOfClass("PlayerGui")
 
-    if not playerGui then return nil end
+    if not playerGui then
+        warn("[Kicia][AnimDebug] PlayerGui unavailable; cannot check equipped skin.")
+        return nil
+    end
 
     -- Identify the skin in an equipped weapon/HUD slot. A custom icon is
     -- optional: animation-only overrides must work too, so also recognize the
@@ -60806,16 +60813,24 @@ local function getSkinModelAnimationReplacement(animationId)
                     and #entry.ModelAnimations > 0 then
 
                     local detected = false
+                    local matchedImageObject = nil
                     for _, object in ipairs(playerGui:GetDescendants()) do
                         if isEquippedWeaponImage(object, entry) then
                             detected = true
+                            matchedImageObject = object
                             break
                         end
                     end
+                    print("[Kicia][AnimDebug] Checking override:", tostring(weaponName), "/", tostring(originalSkinName),
+                        "equipped-icon-detected:", tostring(detected),
+                        "icon-object:", matchedImageObject and matchedImageObject:GetFullName() or "none")
 
                     for _, pair in ipairs(entry.ModelAnimations) do
                         local originalId = normalizeModelAnimationId(pair.OriginalId)
                         local replacementId = normalizeModelAnimationId(pair.ReplacementId)
+                        print("[Kicia][AnimDebug] Configured pair:", tostring(pair.OriginalId), "=>", tostring(pair.ReplacementId),
+                            "| normalized:", tostring(originalId), "=>", tostring(replacementId),
+                            "| source-match:", tostring(originalId == normalized))
                         if originalId == normalized and replacementId then
                             if detected then
                                 print("[Kicia] Equipped skin animation match: " .. weaponName .. " / " .. originalSkinName)
@@ -60839,18 +60854,21 @@ local function getSkinModelAnimationReplacement(animationId)
     end
 
     if uniqueFallback and not fallbackConflict then
+        print("[Kicia][AnimDebug] No equipped icon matched, but exactly one replacement target exists for this source ID.")
         print("[Kicia] Animation replaced by unique configured ID match: " .. normalized .. " -> " .. uniqueFallback)
         return uniqueFallback
     end
     if fallbackConflict then
         warn("[Kicia] Animation ID has multiple skin replacements; equip detection did not identify which skin is active: " .. normalized)
+    else
+        print("[Kicia][AnimDebug] No configured replacement matched this animation ID:", normalized)
     end
     return nil
 end
 
 -- Use a versioned flag so an older hook left alive by a previous script
 -- execution cannot prevent this corrected hook from being installed.
-local _skinAnimHookInstalled = getgenv().KiciaSkinModelAnimationHookInstalledV2 == true
+local _skinAnimHookInstalled = getgenv().KiciaSkinModelAnimationHookInstalledV3 == true
 local _skinAnimOldNamecall
 -- Keep replacement Animation instances alive because Roblox may resolve the
 -- animation asset asynchronously after LoadAnimation returns.
@@ -60868,14 +60886,21 @@ if not _skinAnimHookInstalled then
         local hookOk = pcall(function()
             local wrapper = function(self, ...)
                 local method = getnamecall()
-                if method == "LoadAnimation" and typeof(self) == "Instance"
-                    and (self:IsA("Animator") or self:IsA("Humanoid") or self:IsA("AnimationController")) then
+                if method == "LoadAnimation" then
+                    local selfClass = "unknown"
+                    pcall(function() selfClass = self.ClassName end)
+                    print("[Kicia][AnimDebug] LoadAnimation intercepted. receiver:", tostring(selfClass),
+                        "path:", pcall(function() return self:GetFullName() end) and self:GetFullName() or "unavailable")
                     local args = table.pack(...)
                     local animationObject = args[1]
                     if typeof(animationObject) == "Instance" and animationObject:IsA("Animation") then
                         local sourceId = animationObject.AnimationId
+                        print("[Kicia][AnimDebug] Animation object:", animationObject.Name,
+                            "path:", animationObject:GetFullName(), "ID:", tostring(sourceId))
                         local normalizedSourceId = normalizeModelAnimationId(sourceId)
                         local replacementId = getSkinModelAnimationReplacement(sourceId)
+                        print("[Kicia][AnimDebug] Lookup result. normalized source:", tostring(normalizedSourceId),
+                            "replacement:", tostring(replacementId))
                         if replacementId and replacementId ~= normalizedSourceId then
                             local cloneOk, replacementAnimation = pcall(function()
                                 local clone = Instance.new("Animation")
@@ -60891,13 +60916,21 @@ if not _skinAnimHookInstalled then
                                     return table.pack(_skinAnimOldNamecall(self, table.unpack(args, 1, args.n)))
                                 end)
                                 if callOk then
+                                    print("[Kicia][AnimDebug] Replacement LoadAnimation call returned successfully for:", replacementId)
                                     return table.unpack(results, 1, results.n)
                                 end
                                 warn("[Kicia] Replacement LoadAnimation failed: " .. tostring(results))
                             else
                                 warn("[Kicia] Could not create replacement Animation: " .. tostring(replacementAnimation))
                             end
+                        elseif replacementId == normalizedSourceId then
+                            print("[Kicia][AnimDebug] Replacement ID equals source ID; leaving original animation unchanged.")
+                        else
+                            print("[Kicia][AnimDebug] No replacement selected; passing original animation through.")
                         end
+                    else
+                        warn("[Kicia][AnimDebug] LoadAnimation argument 1 is not an Animation instance:",
+                            typeof(animationObject), tostring(animationObject))
                     end
                 end
                 return _skinAnimOldNamecall(self, ...)
@@ -60905,7 +60938,8 @@ if not _skinAnimHookInstalled then
             _skinAnimOldNamecall = hookmeta(game, "__namecall", newclosure and newclosure(wrapper) or wrapper)
         end)
         if hookOk then
-            getgenv().KiciaSkinModelAnimationHookInstalledV2 = true
+            getgenv().KiciaSkinModelAnimationHookInstalledV3 = true
+            print("[Kicia][AnimDebug] Animation hook installed successfully (V3). Waiting for LoadAnimation calls.")
         else
             warn("[Kicia] Could not install local model animation replacement hook.")
         end
