@@ -61051,6 +61051,15 @@ local function getAnimationRoots()
     return roots
 end
 
+local function isLocalPlayerMovingOnGround()
+    local player = game:GetService("Players").LocalPlayer
+    local character = player and player.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if not humanoid then return false end
+    return humanoid.MoveDirection.Magnitude > 0.05
+        and humanoid.FloorMaterial ~= Enum.Material.Air
+end
+
 local function getWeaponNameForAnimator(animator, firstPerson)
     local current = animator and animator.Parent
     while current and current ~= firstPerson do
@@ -61253,6 +61262,27 @@ local function watchWeaponAnimator(animator, firstPerson)
         local replacementId, replacementSlot = getWeaponAnimationReplacement(weaponName, sourceAnimation.AnimationId)
         if not replacementId then return end
 
+        -- A sprint replacement is valid only while the local player is
+        -- actively moving and has a floor beneath them. It must also never
+        -- take over while an Equip or Shoot replacement is active.
+        if replacementSlot == "Sprint" then
+            if not isLocalPlayerMovingOnGround() then
+                pcall(function() track:Stop(0.05) end)
+                return
+            end
+            local currentTracks = activeReplacementTracks[animator]
+            if currentTracks then
+                for _, record in pairs(currentTracks) do
+                    local activeSlot = type(record) == "table" and record.Slot or ""
+                    if activeSlot == "Equip" or activeSlot == "Shoot" then
+                        -- Leave the game's native sprint track alone; its
+                        -- normal Movement priority cannot cover Equip/Shoot.
+                        return
+                    end
+                end
+            end
+        end
+
         local priority = track.Priority
         local looped = track.Looped
         local speed = track.Speed
@@ -61300,7 +61330,10 @@ local function watchWeaponAnimator(animator, firstPerson)
                 end)
             end
         end)
-        replacementTrack.Priority = priority
+        -- Keep sprint at Movement priority so it cannot visually cover
+        -- higher-priority Equip or Shoot actions, even if their source track
+        -- uses a lower-than-expected priority.
+        replacementTrack.Priority = replacementSlot == "Sprint" and Enum.AnimationPriority.Movement or priority
         replacementTrack.Looped = looped
         replacementTrack:Play(0.1, 1, speed)
 
@@ -61310,6 +61343,24 @@ local function watchWeaponAnimator(animator, firstPerson)
         stoppingSourceForReplacement = false
     end)
 end
+
+task.spawn(function()
+    while true do
+        if not isLocalPlayerMovingOnGround() then
+            for animator, tracks in pairs(activeReplacementTracks) do
+                for sourceId, record in pairs(tracks) do
+                    if type(record) == "table" and record.Slot == "Sprint" then
+                        local sprintTrack = record.Track
+                        if sprintTrack then pcall(function() sprintTrack:Stop(0.05) end) end
+                        tracks[sourceId] = nil
+                    end
+                end
+                if next(tracks) == nil then activeReplacementTracks[animator] = nil end
+            end
+        end
+        task.wait(0.05)
+    end
+end)
 
 task.spawn(function()
     while true do
