@@ -60739,7 +60739,7 @@ local function normalizeModelAnimationId(value)
     return digits and ("rbxassetid://" .. digits) or nil
 end
 
-local function getSkinModelAnimationReplacement(animationId)
+local function getSkinModelAnimationReplacement(animationId, animationObject)
     local normalized = normalizeModelAnimationId(animationId)
     print("[Kicia][AnimDebug] Looking up animation ID:", tostring(animationId), "normalized:", tostring(normalized))
     if not normalized then
@@ -60803,6 +60803,47 @@ local function getSkinModelAnimationReplacement(animationId)
         return false
     end
 
+    -- Resolve the weapon from the Animation object's ancestry and the currently
+    -- equipped character tools. This is more reliable than relying only on a
+    -- HUD icon, which may be absent or use a generic image for some weapons.
+    local function compactWeaponName(value)
+        return string.lower(tostring(value or "")):gsub("[^%w]", "")
+    end
+    local animationContextNames = {}
+    local function addContextName(value)
+        local compact = compactWeaponName(value)
+        if compact ~= "" then animationContextNames[compact] = true end
+    end
+    if typeof(animationObject) == "Instance" then
+        local cursor = animationObject
+        for _ = 1, 10 do
+            if not cursor then break end
+            addContextName(cursor.Name)
+            cursor = cursor.Parent
+        end
+    end
+    local character = player and player.Character
+    if character then
+        for _, child in ipairs(character:GetChildren()) do
+            if child:IsA("Tool") then addContextName(child.Name) end
+        end
+        -- Some viewmodels are parented below the camera rather than Character.
+        local camera = workspace.CurrentCamera
+        if camera then
+            for _, child in ipairs(camera:GetChildren()) do
+                local lowerName = string.lower(child.Name)
+                if lowerName:find("viewmodel", 1, true) or lowerName:find("weapon", 1, true) then
+                    addContextName(child.Name)
+                    for _, descendant in ipairs(child:GetDescendants()) do
+                        if descendant:IsA("Tool") or descendant.Name:lower():find("sniper", 1, true) then
+                            addContextName(descendant.Name)
+                        end
+                    end
+                end
+            end
+        end
+    end
+
     local uniqueFallback, fallbackConflict = nil, false
 
     for weaponName, skins in pairs(skinVisualOverrides) do
@@ -60814,6 +60855,21 @@ local function getSkinModelAnimationReplacement(animationId)
 
                     local detected = false
                     local matchedImageObject = nil
+                    local compactWeapon = compactWeaponName(weaponName)
+                    local weaponContextMatch = compactWeapon ~= "" and animationContextNames[compactWeapon] == true
+                    if not weaponContextMatch and compactWeapon ~= "" then
+                        -- Allow a weapon label to be a prefix/suffix of a model/tool name
+                        -- (for example, a model named "ViewModel_Sniper").
+                        for contextName in pairs(animationContextNames) do
+                            if #compactWeapon >= 4 and #contextName >= 4
+                                and (contextName:find(compactWeapon, 1, true)
+                                    or compactWeapon:find(contextName, 1, true)) then
+                                weaponContextMatch = true
+                                break
+                            end
+                        end
+                    end
+                    if weaponContextMatch then detected = true end
                     for _, object in ipairs(playerGui:GetDescendants()) do
                         if isEquippedWeaponImage(object, entry) then
                             detected = true
@@ -60823,6 +60879,7 @@ local function getSkinModelAnimationReplacement(animationId)
                     end
                     print("[Kicia][AnimDebug] Checking override:", tostring(weaponName), "/", tostring(originalSkinName),
                         "equipped-icon-detected:", tostring(detected),
+                        "weapon-context-match:", tostring(weaponContextMatch),
                         "icon-object:", matchedImageObject and matchedImageObject:GetFullName() or "none")
 
                     for _, pair in ipairs(entry.ModelAnimations) do
@@ -60898,7 +60955,7 @@ if not _skinAnimHookInstalled then
                         print("[Kicia][AnimDebug] Animation object:", animationObject.Name,
                             "path:", animationObject:GetFullName(), "ID:", tostring(sourceId))
                         local normalizedSourceId = normalizeModelAnimationId(sourceId)
-                        local replacementId = getSkinModelAnimationReplacement(sourceId)
+                        local replacementId = getSkinModelAnimationReplacement(sourceId, animationObject)
                         print("[Kicia][AnimDebug] Lookup result. normalized source:", tostring(normalizedSourceId),
                             "replacement:", tostring(replacementId))
                         if replacementId and replacementId ~= normalizedSourceId then
