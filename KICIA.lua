@@ -49044,21 +49044,21 @@ local v116 = tbl17.a()
 local clientViewModel = tbl17.aS().ClientViewModel
 local viewModelAnimator = tbl17.aS().ViewModelAnimator
 
-local RunService = game:GetService("RunService")
+-- Stop all currently playing local viewmodel animations
+task.spawn(function()
+    while true do
+        local animator = viewModelAnimator
 
-local stopConnection
+        if animator then
+            for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+                pcall(function()
+                    track:Stop(0)
+                    track:AdjustWeight(0, 0)
+                end)
+            end
+        end
 
-stopConnection = RunService.Heartbeat:Connect(function()
-    local animator = viewModelAnimator
-
-    if not animator then
-        return
-    end
-
-    for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
-        pcall(function()
-            track:Stop(0)
-        end)
+        task.wait(0.05)
     end
 end)
 
