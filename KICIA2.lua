@@ -61592,6 +61592,316 @@ task.spawn(function()
     end
 end)
 
+-- Effect texture replacer ----------------------------------------------------
+-- Uses the same roots as the mesh replacer: the live first-person viewmodel
+-- plus Workspace models whose names match the game's skin catalog/overrides.
+-- Each rule selects an effect class and maps its original Texture ID to a new
+-- Texture ID. Supported texture-bearing effect classes are listed in the UI.
+local effectReplacementSavePath = "kiciahook/rivals_v3/cosmetics/states/effect_replacements.json"
+local effectReplacementPairs = getgenv().KiciaEffectTextureReplacements
+if type(effectReplacementPairs) ~= "table" then
+    effectReplacementPairs = {}
+    getgenv().KiciaEffectTextureReplacements = effectReplacementPairs
+end
+
+local effectClassOptions = {
+    "ParticleEmitter",
+    "Trail",
+    "Beam",
+    "Smoke",
+    "Sparkles",
+}
+local effectReplaceHeading = skinEditSection:AddLabel({
+    Label = "EFFECT TEXTURE REPLACER - choose an effect class and replace matching texture IDs",
+    TextColor = Color3.fromRGB(105, 190, 255),
+})
+local effectInputRows = {}
+local effectReplacementRows = {}
+local effectReplaceStatus
+
+local function ensureEffectReplacementFolder()
+    local makefolder = K.fn("makefolder")
+    local isfolder = K.fn("isfolder")
+    if not makefolder then return false end
+    for _, folder in ipairs({
+        "kiciahook", "kiciahook/rivals_v3",
+        "kiciahook/rivals_v3/cosmetics",
+        "kiciahook/rivals_v3/cosmetics/states",
+    }) do
+        local exists = false
+        if isfolder then pcall(function() exists = isfolder(folder) end) end
+        if not exists then pcall(makefolder, folder) end
+    end
+    return true
+end
+
+local function saveEffectReplacementPairs()
+    local writefile = K.fn("writefile")
+    if not writefile then return false, "writefile is unavailable." end
+    ensureEffectReplacementFolder()
+    local okEncode, encoded = pcall(function()
+        return _HttpService:JSONEncode(effectReplacementPairs)
+    end)
+    if not okEncode then return false, "Could not encode effect replacement list." end
+    local okWrite, err = pcall(writefile, effectReplacementSavePath, encoded)
+    if not okWrite then return false, tostring(err) end
+    return true
+end
+
+local function loadEffectReplacementPairs()
+    local readfile, isfile = K.fn("readfile"), K.fn("isfile")
+    if not readfile or not isfile then return end
+    local exists = false
+    if not pcall(function() exists = isfile(effectReplacementSavePath) end) or not exists then
+        return
+    end
+    local okRead, contents = pcall(readfile, effectReplacementSavePath)
+    if not okRead or type(contents) ~= "string" then return end
+    local okDecode, decoded = pcall(function() return _HttpService:JSONDecode(contents) end)
+    if not okDecode or type(decoded) ~= "table" then return end
+
+    local allowed = {}
+    for _, className in ipairs(effectClassOptions) do allowed[className] = true end
+    local cleaned = {}
+    for _, pair in ipairs(decoded) do
+        if type(pair) == "table" and allowed[pair.ClassName] then
+            local originalId = normalizeMeshAssetId(pair.OriginalId)
+            local replacementId = normalizeMeshAssetId(pair.ReplacementId)
+            if originalId and replacementId and originalId ~= replacementId then
+                cleaned[#cleaned + 1] = {
+                    ClassName = pair.ClassName,
+                    OriginalId = originalId,
+                    ReplacementId = replacementId,
+                }
+            end
+        end
+    end
+    effectReplacementPairs = cleaned
+    getgenv().KiciaEffectTextureReplacements = effectReplacementPairs
+end
+
+local function makeEffectInputRow(rowNumber)
+    local classDropdown = skinEditSection:AddDropdown({
+        Label = "Effect Type " .. rowNumber,
+        Options = effectClassOptions,
+    })
+    local originalBox = skinEditSection:AddTextBox({
+        Label = "Original Effect Texture ID " .. rowNumber,
+        Placeholder = "Original texture ID (or rbxassetid://...)",
+    })
+    local replacementBox = skinEditSection:AddTextBox({
+        Label = "Replacement Effect Texture ID " .. rowNumber,
+        Placeholder = "Replacement texture ID (or rbxassetid://...)",
+    })
+    return { Class = classDropdown, Original = originalBox, Replacement = replacementBox }
+end
+
+effectInputRows[1] = makeEffectInputRow(1)
+local effectAddInputRowButton = skinEditSection:AddButton({
+    Label = "+ Add Another Effect Replacement",
+})
+local effectAddPairButton = skinEditSection:AddButton({
+    Label = "Add All Entered Effect Replacements",
+    Variant = "primary",
+})
+local effectApplyAllButton = skinEditSection:AddButton({
+    Label = "Reapply All Effect Replacements",
+})
+local effectClearAllButton = skinEditSection:AddButton({
+    Label = "Clear All Effect Replacements",
+    Confirm = true,
+})
+effectReplaceStatus = skinEditSection:AddLabel({
+    Label = "No effect replacements loaded.",
+    TextColor = Color3.fromRGB(105, 190, 255),
+})
+
+local function applyEffectReplacementToObject(object, replacementMap)
+    if not object or not object.Parent then return false end
+    local className = object.ClassName
+    local classMap = replacementMap[className]
+    if not classMap then return false end
+    local currentId
+    local okRead = pcall(function()
+        currentId = normalizeMeshAssetId(object.Texture)
+    end)
+    if not okRead or not currentId then return false end
+    local replacementId = classMap[currentId]
+    if not replacementId then return false end
+    return pcall(function() object.Texture = replacementId end)
+end
+
+local function applyAllEffectReplacements()
+    local roots = getMeshReplacementRoots()
+    if #roots == 0 then
+        return 0, 0, "No first-person viewmodel or matching skin model was found in Workspace."
+    end
+
+    local replacementMap = {}
+    for _, pair in ipairs(effectReplacementPairs) do
+        if type(pair) == "table" then
+            local className = pair.ClassName
+            local originalId = normalizeMeshAssetId(pair.OriginalId)
+            local replacementId = normalizeMeshAssetId(pair.ReplacementId)
+            if table.find(effectClassOptions, className) and originalId and replacementId then
+                replacementMap[className] = replacementMap[className] or {}
+                replacementMap[className][originalId] = replacementId
+            end
+        end
+    end
+
+    local matched, replaced = 0, 0
+    local scanned = {}
+    for _, root in ipairs(roots) do
+        local objects = { root }
+        for _, descendant in ipairs(root:GetDescendants()) do
+            objects[#objects + 1] = descendant
+        end
+        for _, object in ipairs(objects) do
+            if not scanned[object] then
+                scanned[object] = true
+                local classMap = replacementMap[object.ClassName]
+                if classMap then
+                    local currentId
+                    pcall(function() currentId = normalizeMeshAssetId(object.Texture) end)
+                    if currentId and classMap[currentId] then
+                        matched = matched + 1
+                        if applyEffectReplacementToObject(object, replacementMap) then
+                            replaced = replaced + 1
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return matched, replaced
+end
+
+local function refreshEffectReplacementRows()
+    for _, row in ipairs(effectReplacementRows) do
+        pcall(function() row.Label:SetVisible(false) end)
+        pcall(function() row.Remove:SetVisible(false) end)
+    end
+    table.clear(effectReplacementRows)
+
+    for index, pair in ipairs(effectReplacementPairs) do
+        local pairReference = pair
+        local rowLabel = skinEditSection:AddLabel({
+            Label = string.format("%d. [%s] %s  →  %s", index, pair.ClassName, pair.OriginalId, pair.ReplacementId),
+        })
+        local row = { Label = rowLabel }
+        row.Remove = skinEditSection:AddButton({ Label = "Remove Effect Pair " .. index })
+        row.Remove:OnClick(function()
+            for pairIndex, existingPair in ipairs(effectReplacementPairs) do
+                if existingPair == pairReference then
+                    table.remove(effectReplacementPairs, pairIndex)
+                    break
+                end
+            end
+            saveEffectReplacementPairs()
+            refreshEffectReplacementRows()
+            local matched, replaced = applyAllEffectReplacements()
+            effectReplaceStatus:SetLabel(string.format(
+                "Removed effect pair. Current scan: %d matched, %d replaced.", matched, replaced
+            ))
+        end)
+        table.insert(effectReplacementRows, row)
+    end
+
+    if #effectReplacementPairs == 0 then
+        effectReplaceStatus:SetLabel("No effect replacements configured.")
+    end
+end
+
+loadEffectReplacementPairs()
+
+effectAddInputRowButton:OnClick(function()
+    effectInputRows[#effectInputRows + 1] = makeEffectInputRow(#effectInputRows + 1)
+    effectReplaceStatus:SetLabel("Added another effect row. Choose its class and enter both texture IDs.")
+end)
+
+effectAddPairButton:OnClick(function()
+    local added, updated, invalid = 0, 0, 0
+    for _, inputRow in ipairs(effectInputRows) do
+        local className = inputRow.Class.Value or "ParticleEmitter"
+        local originalRaw = tostring(inputRow.Original.Value or ""):match("^%s*(.-)%s*$")
+        local replacementRaw = tostring(inputRow.Replacement.Value or ""):match("^%s*(.-)%s*$")
+        if originalRaw ~= "" or replacementRaw ~= "" then
+            local originalId = normalizeMeshAssetId(originalRaw)
+            local replacementId = normalizeMeshAssetId(replacementRaw)
+            if not table.find(effectClassOptions, className)
+                or not originalId or not replacementId or originalId == replacementId then
+                invalid = invalid + 1
+            else
+                local found = false
+                for _, pair in ipairs(effectReplacementPairs) do
+                    if pair.ClassName == className and pair.OriginalId == originalId then
+                        pair.ReplacementId = replacementId
+                        found = true
+                        updated = updated + 1
+                        break
+                    end
+                end
+                if not found then
+                    effectReplacementPairs[#effectReplacementPairs + 1] = {
+                        ClassName = className,
+                        OriginalId = originalId,
+                        ReplacementId = replacementId,
+                    }
+                    added = added + 1
+                end
+            end
+        end
+    end
+
+    if added == 0 and updated == 0 then
+        effectReplaceStatus:SetLabel(
+            invalid > 0 and ("No valid effect pairs added. " .. invalid .. " row(s) need a supported class and two different IDs.")
+            or "Choose an effect type and enter at least one original/replacement texture ID pair."
+        )
+        return
+    end
+
+    local saved, saveError = saveEffectReplacementPairs()
+    refreshEffectReplacementRows()
+    local matched, replaced = applyAllEffectReplacements()
+    effectReplaceStatus:SetLabel(string.format(
+        "Saved %d new effect pair(s), updated %d, %d invalid. Scan: %d matched, %d replaced. %s",
+        added, updated, invalid, matched, replaced,
+        saved and "" or tostring(saveError or "Save failed.")
+    ))
+end)
+
+effectApplyAllButton:OnClick(function()
+    local matched, replaced, message = applyAllEffectReplacements()
+    effectReplaceStatus:SetLabel(string.format(
+        "Effect scan complete: %d matching effect(s), %d replaced. %s",
+        matched, replaced, message or ""
+    ))
+end)
+
+effectClearAllButton:OnClick(function()
+    table.clear(effectReplacementPairs)
+    getgenv().KiciaEffectTextureReplacements = effectReplacementPairs
+    local saved, saveError = saveEffectReplacementPairs()
+    refreshEffectReplacementRows()
+    effectReplaceStatus:SetLabel(saved and "Cleared all effect replacement pairs." or
+        ("Cleared for this session; save failed: " .. tostring(saveError)))
+end)
+
+refreshEffectReplacementRows()
+
+task.spawn(function()
+    while true do
+        if #effectReplacementPairs > 0 then
+            applyAllEffectReplacements()
+        end
+        task.wait(0.35)
+    end
+end)
+
+-- End effect texture replacer ------------------------------------------------
+
 -- End first-person mesh replacer --------------------------------------------
 
 local function normalizeWeaponModelName(value)
