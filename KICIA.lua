@@ -60925,7 +60925,7 @@ end
 
 -- Use a versioned flag so an older hook left alive by a previous script
 -- execution cannot prevent this corrected hook from being installed.
-local _skinAnimHookInstalled = getgenv().KiciaSkinModelAnimationHookInstalledV3 == true
+local _skinAnimHookInstalled = getgenv().KiciaSkinModelAnimationHookInstalledV4 == true
 local _skinAnimOldNamecall
 -- Keep replacement Animation instances alive because Roblox may resolve the
 -- animation asset asynchronously after LoadAnimation returns.
@@ -60943,12 +60943,35 @@ if not _skinAnimHookInstalled then
         local hookOk = pcall(function()
             local wrapper = function(self, ...)
                 local method = getnamecall()
+                local args = table.pack(...)
+                local selfClass, selfPath = "unknown", "unavailable"
+                pcall(function() selfClass = self.ClassName end)
+                pcall(function() selfPath = self:GetFullName() end)
+
+                -- Log every LoadAnimation namecall regardless of receiver class. Some
+                -- weapon systems use custom Animator/AnimationController instances
+                -- outside the player's character Animate script.
                 if method == "LoadAnimation" then
-                    local selfClass = "unknown"
-                    pcall(function() selfClass = self.ClassName end)
-                    print("[Kicia][AnimDebug] LoadAnimation intercepted. receiver:", tostring(selfClass),
-                        "path:", pcall(function() return self:GetFullName() end) and self:GetFullName() or "unavailable")
-                    local args = table.pack(...)
+                    print("[Kicia][AnimScan] LOAD CALL | method:", tostring(method),
+                        "receiver class:", tostring(selfClass), "receiver path:", tostring(selfPath),
+                        "arg count:", tostring(args.n))
+                    for i = 1, args.n do
+                        local arg = args[i]
+                        if typeof(arg) == "Instance" then
+                            local argPath = "unavailable"
+                            pcall(function() argPath = arg:GetFullName() end)
+                            local argClass = "unknown"
+                            pcall(function() argClass = arg.ClassName end)
+                            local argId = ""
+                            if arg:IsA("Animation") then
+                                pcall(function() argId = arg.AnimationId end)
+                            end
+                            print("[Kicia][AnimScan]   ARG", i, "class:", argClass,
+                                "name:", arg.Name, "path:", argPath, "animationId:", tostring(argId))
+                        else
+                            print("[Kicia][AnimScan]   ARG", i, "type:", typeof(arg), "value:", tostring(arg))
+                        end
+                    end
                     local animationObject = args[1]
                     if typeof(animationObject) == "Instance" and animationObject:IsA("Animation") then
                         local sourceId = animationObject.AnimationId
@@ -60989,14 +61012,24 @@ if not _skinAnimHookInstalled then
                         warn("[Kicia][AnimDebug] LoadAnimation argument 1 is not an Animation instance:",
                             typeof(animationObject), tostring(animationObject))
                     end
+                elseif method == "Play" and selfClass == "AnimationTrack" then
+                    local trackAnimation, trackId, trackPath = nil, "", "unavailable"
+                    pcall(function()
+                        trackAnimation = self.Animation
+                        if trackAnimation then trackId = trackAnimation.AnimationId end
+                    end)
+                    pcall(function() trackPath = self:GetFullName() end)
+                    print("[Kicia][AnimScan] TRACK PLAY | track:", tostring(self.Name),
+                        "path:", tostring(trackPath), "animation:", tostring(trackAnimation),
+                        "animationId:", tostring(trackId))
                 end
                 return _skinAnimOldNamecall(self, ...)
             end
             _skinAnimOldNamecall = hookmeta(game, "__namecall", newclosure and newclosure(wrapper) or wrapper)
         end)
         if hookOk then
-            getgenv().KiciaSkinModelAnimationHookInstalledV3 = true
-            print("[Kicia][AnimDebug] Animation hook installed successfully (V3). Waiting for LoadAnimation calls.")
+            getgenv().KiciaSkinModelAnimationHookInstalledV4 = true
+            print("[Kicia][AnimScan] Hook installed (V4). Watching every LoadAnimation call and AnimationTrack:Play.")
         else
             warn("[Kicia] Could not install local model animation replacement hook.")
         end
