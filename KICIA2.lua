@@ -61158,16 +61158,23 @@ local function watchWeaponAnimator(animator, firstPerson)
             tracks[sourceId] = nil
         end
 
-        -- Stop only the exact source track being replaced. Unrelated tracks
-        -- (including idle, movement, and other weapon animations) are untouched.
-        track:Stop(0.05)
-
+        -- Load the replacement before stopping the source so we can bind the
+        -- replacement's lifetime to the source track. If equip is interrupted
+        -- by unequip before idle begins, its replacement is stopped as well;
+        -- otherwise it can keep blending into the next equip cycle.
         local ok, replacementTrack = pcall(function()
             return animator:LoadAnimation(getReplacementAnimation(replacementId))
         end)
         if not ok or not replacementTrack then return end
+
         allowedReplacementTracks[replacementTrack] = true
         tracks[sourceId] = replacementTrack
+        local stoppingSourceForReplacement = true
+        track.Stopped:Connect(function()
+            if not stoppingSourceForReplacement then
+                pcall(function() replacementTrack:Stop(0.05) end)
+            end
+        end)
         replacementTrack.Stopped:Connect(function()
             local currentTracks = activeReplacementTracks[animator]
             if currentTracks and currentTracks[sourceId] == replacementTrack then
@@ -61177,6 +61184,11 @@ local function watchWeaponAnimator(animator, firstPerson)
         replacementTrack.Priority = priority
         replacementTrack.Looped = looped
         replacementTrack:Play(0.1, 1, speed)
+
+        -- Stop only the exact source track being replaced. Suppress the
+        -- source-stopped cleanup for this intentional replacement stop.
+        track:Stop(0.05)
+        stoppingSourceForReplacement = false
     end)
 end
 
