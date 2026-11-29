@@ -61145,17 +61145,19 @@ local function watchWeaponAnimator(animator, firstPerson)
         local speed = track.Speed
         local sourceId = normalizeModelAnimationId(sourceAnimation.AnimationId)
 
-        -- Replace an older copy of this same source animation only. Do not
-        -- stop other replacements (for example, an idle while equip plays).
+        -- Replacement animations are mutually exclusive: whenever a new
+        -- mapped source animation loads (sprint, equip, idle, etc.), stop
+        -- every older replacement on this Animator before starting it.
         local tracks = activeReplacementTracks[animator]
         if not tracks then
             tracks = {}
             activeReplacementTracks[animator] = tracks
         end
-        local previousTrack = tracks[sourceId]
-        if previousTrack then
-            pcall(function() previousTrack:Stop(0.05) end)
-            tracks[sourceId] = nil
+        for previousSourceId, previousTrack in pairs(tracks) do
+            if previousTrack and previousTrack ~= track then
+                pcall(function() previousTrack:Stop(0) end)
+            end
+            tracks[previousSourceId] = nil
         end
 
         -- Load the replacement before stopping the source so we can bind the
