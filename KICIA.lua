@@ -49044,20 +49044,71 @@ local v116 = tbl17.a()
 local clientViewModel = tbl17.aS().ClientViewModel
 local viewModelAnimator = tbl17.aS().ViewModelAnimator
 
-local viewModelAnimator = tbl17.aS().ViewModelAnimator
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
 
-print("ViewModelAnimator:", viewModelAnimator)
-print("Type:", typeof(viewModelAnimator))
+local player = Players.LocalPlayer
+local viewModels = workspace:WaitForChild("ViewModels")
+local firstPerson = viewModels:WaitForChild("FirstPerson")
 
-if typeof(viewModelAnimator) == "Instance" then
-    print("Class:", viewModelAnimator.ClassName)
+local connections = {}
+local stopped = {}
 
-    if viewModelAnimator:IsA("Animator") then
-        print("Playing tracks:", #viewModelAnimator:GetPlayingAnimationTracks())
+local function stopAnimator(animator)
+    if not animator:IsA("Animator") then
+        return
+    end
+
+    for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+        pcall(function()
+            track:Stop(0)
+            track:AdjustWeight(0, 0)
+        end)
     end
 end
 
-print("Track cache:", viewModelAnimator and viewModelAnimator._animation_tracks)
+local function inspectModel(model)
+    if not model.Name:find(player.Name, 1, true) then
+        return
+    end
+
+    for _, obj in ipairs(model:GetDescendants()) do
+        if obj:IsA("Animator") then
+            stopAnimator(obj)
+
+            if not stopped[obj] then
+                stopped[obj] = true
+
+                table.insert(connections, obj.AnimationPlayed:Connect(function(track)
+                    pcall(function()
+                        track:Stop(0)
+                        track:AdjustWeight(0, 0)
+                    end)
+                end))
+            end
+        end
+    end
+end
+
+for _, model in ipairs(firstPerson:GetChildren()) do
+    inspectModel(model)
+end
+
+table.insert(connections, firstPerson.ChildAdded:Connect(function(model)
+    task.wait(0.1)
+    inspectModel(model)
+end))
+
+-- Keep stopping animations on active weapon animators.
+local heartbeat = RunService.Heartbeat:Connect(function()
+    for animator in pairs(stopped) do
+        if animator.Parent then
+            stopAnimator(animator)
+        end
+    end
+end)
+
+print("First-person weapon animation suppression enabled.")
 
 local tbl18 = {
 Play = function()
