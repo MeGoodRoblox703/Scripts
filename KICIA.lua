@@ -60743,89 +60743,26 @@ local function getSkinModelAnimationReplacement(animationId)
     local normalized = normalizeModelAnimationId(animationId)
     if not normalized then return nil end
 
-    local Players = game:GetService("Players")
-    local player = Players.LocalPlayer
-    local playerGui = player and player:FindFirstChildOfClass("PlayerGui")
-
-    if not playerGui then return nil end
-
-    -- Find the modified icon currently displayed in an equipped
-    -- weapon/HUD slot. Ignore ordinary skin catalog entries.
-    local function isEquippedWeaponImage(object, entry)
-        if not object:IsA("ImageLabel")
-            and not object:IsA("ImageButton") then
-            return false
-        end
-
-        if not entry.Image or object.Image ~= entry.Image then
-            return false
-        end
-
-        local original = skinUiOriginals[object]
-
-        -- Confirms this image was changed by our skin replacement system.
-        if not original or original.AppliedImage ~= entry.Image then
-            return false
-        end
-
-        local cursor = object
-
-        for _ = 1, 7 do
-            if not cursor then break end
-
-            local name = string.lower(cursor.Name)
-
-            if name:find("equipped")
-                or name:find("weapon")
-                or name:find("hotbar")
-                or name:find("slot")
-                or name:find("hud") then
-                return true
-            end
-
-            cursor = cursor.Parent
-        end
-
-        return false
-    end
-
+    -- Animation overrides are global for now: they do not depend on the
+    -- currently equipped skin, a modified icon, or a HUD image being present.
+    -- The original animation ID is the match key.
     for weaponName, skins in pairs(skinVisualOverrides) do
         if type(skins) == "table" then
-            for originalSkinName, entry in pairs(skins) do
-                if type(entry) == "table"
-                    and type(entry.ModelAnimations) == "table"
-                    and entry.Image then
+            for skinName, entry in pairs(skins) do
+                if type(entry) == "table" and type(entry.ModelAnimations) == "table" then
+                    for _, pair in ipairs(entry.ModelAnimations) do
+                        local originalId = normalizeModelAnimationId(pair.OriginalId)
+                        local replacementId = normalizeModelAnimationId(pair.ReplacementId)
 
-                    local detected = false
-
-                    for _, object in ipairs(playerGui:GetDescendants()) do
-                        if isEquippedWeaponImage(object, entry) then
-                            detected = true
-                            break
-                        end
-                    end
-
-                    if detected then
-                        for _, pair in ipairs(entry.ModelAnimations) do
-                            local originalId =
-                                normalizeModelAnimationId(pair.OriginalId)
-
-                            local replacementId =
-                                normalizeModelAnimationId(pair.ReplacementId)
-
-                            if originalId == normalized and replacementId then
-                                print(
-                                    "[Kicia] Detected modified skin icon: "
-                                    .. weaponName .. " / " .. originalSkinName
-                                )
-
-                                print(
-                                    "[Kicia] Animation replaced: "
-                                    .. originalId .. " -> " .. replacementId
-                                )
-
-                                return replacementId
-                            end
+                        if originalId == normalized and replacementId then
+                            print(
+                                "[Kicia] Animation replacement matched: "
+                                .. weaponName .. " / " .. skinName
+                            )
+                            print(
+                                "[Kicia] Replacing: " .. originalId .. " -> " .. replacementId
+                            )
+                            return replacementId
                         end
                     end
                 end
@@ -68140,52 +68077,4 @@ print("[Kicia] please rejoin it broke lolz.")
 _ls.Enabled = false
 end
 end)
-end)
-
--- Kicia diagnostic: scan the loaded client hierarchy for the requested Animation ID.
-task.spawn(function()
-    local TARGET_ID = "13269929260"
-    local BATCH_SIZE = 500
-
-    local function normalize(id)
-        return tostring(id):match("%d+") or ""
-    end
-
-    local descendants = game:GetDescendants()
-    local matches = 0
-    local scanned = 0
-
-    print("[AnimationScanner] Starting scan:", TARGET_ID)
-    print("[AnimationScanner] Total objects:", #descendants)
-
-    for i = 1, #descendants, BATCH_SIZE do
-        local stopIndex = math.min(i + BATCH_SIZE - 1, #descendants)
-
-        for j = i, stopIndex do
-            local obj = descendants[j]
-
-            if obj:IsA("Animation") then
-                local id = normalize(obj.AnimationId)
-
-                if id == TARGET_ID then
-                    matches += 1
-
-                    print("[AnimationScanner] MATCH #" .. matches)
-                    print("Name:", obj.Name)
-                    print("ID:", obj.AnimationId)
-                    print("Path:", obj:GetFullName())
-                    print("Parent:", obj.Parent and obj.Parent:GetFullName() or "nil")
-                end
-            end
-        end
-
-        scanned = stopIndex
-        print("[AnimationScanner] Progress:", scanned, "/", #descendants)
-
-        task.wait()
-    end
-
-    print("[AnimationScanner] Finished.")
-    print("[AnimationScanner] Objects scanned:", scanned)
-    print("[AnimationScanner] Matches:", matches)
 end)
