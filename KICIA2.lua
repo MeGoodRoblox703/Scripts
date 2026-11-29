@@ -50241,11 +50241,65 @@ _trove = v115.new("item_modifiers.MotionDisabler"),
 _playerContext = arg,
 _disabled = v86[153],
 _disabledItemSet = {},
+_automaticSprintItem = nil,
+_automaticSprintOriginalValue = nil,
+_automaticSprintOverrideActive = false,
 }
 
 setmetatable(tbl19, index2)
+local registry = tbl17.cache.AutomaticSprintMotionDisablers
+if registry == nil then
+registry = setmetatable({}, { __mode = "k" })
+tbl17.cache.AutomaticSprintMotionDisablers = registry
+end
+registry[tbl19] = true
 tbl19:_Initialize()
 return tbl19
+end
+
+-- Separate from the global Remove Weapon Motion option: this changes only
+-- the equipped item's procedural sprint spring and restores it on unequip.
+index2.SetAutomaticSprintingDisabled = function(arg, disabled)
+local fighterState = arg._fighterState
+local equippedItem = fighterState and fighterState:GetEquippedItem() or nil
+local previousItem = arg._automaticSprintItem
+
+if previousItem ~= equippedItem then
+if previousItem ~= nil then
+local previousViewModel = v102(previousItem, "ViewModel")
+local previousSpring = previousViewModel and v102(previousViewModel, "_sprinting_spring")
+if previousSpring ~= nil then
+v103(previousSpring, "Value", arg._automaticSprintOriginalValue)
+end
+end
+arg._automaticSprintItem = equippedItem
+arg._automaticSprintOriginalValue = nil
+arg._automaticSprintOverrideActive = false
+end
+
+if not disabled or equippedItem == nil then
+if equippedItem ~= nil and arg._automaticSprintItem == equippedItem
+    and arg._automaticSprintOverrideActive then
+local viewModel = v102(equippedItem, "ViewModel")
+local sprintSpring = viewModel and v102(viewModel, "_sprinting_spring")
+if sprintSpring ~= nil then
+v103(sprintSpring, "Value", arg._automaticSprintOriginalValue)
+end
+arg._automaticSprintOriginalValue = nil
+arg._automaticSprintOverrideActive = false
+end
+return
+end
+
+local viewModel = v102(equippedItem, "ViewModel")
+local sprintSpring = viewModel and v102(viewModel, "_sprinting_spring")
+if sprintSpring ~= nil then
+if not arg._automaticSprintOverrideActive then
+arg._automaticSprintOriginalValue = v102(sprintSpring, "Value")
+arg._automaticSprintOverrideActive = true
+end
+v103(sprintSpring, "Value", 0)
+end
 end
 
 index2.SetMotionDisabled = function(arg, disabled)
@@ -50319,6 +50373,9 @@ end
 
 index2.Destroy = function(arg)
 arg:_RevertItemMotion()
+arg:SetAutomaticSprintingDisabled(false)
+local registry = tbl17.cache.AutomaticSprintMotionDisablers
+if registry then registry[arg] = nil end
 arg._trove:Destroy()
 end
 
@@ -62046,107 +62103,30 @@ end
 -- replacement. Other weapon springs (recoil, bobbing, tilt, landing, etc.)
 -- are deliberately left untouched.
 local automaticAnimationMotionOverride = false
-local automaticSprintSpringOriginalValues = setmetatable({}, { __mode = "k" })
-local automaticSprintSpringTargets = setmetatable({}, { __mode = "k" })
-
-local function modelHasConfiguredAnimationReplacement(viewModel)
-    if not viewModel or not viewModel:IsA("Model") then
-        return false
-    end
-
-    local modelName = normalizeWeaponModelName(viewModel.Name)
-    if modelName == "" then
-        return false
-    end
-
-    for _, weaponSkins in pairs(skinVisualOverrides) do
-        if type(weaponSkins) == "table" then
-            for skinKey, entry in pairs(weaponSkins) do
-                if type(entry) == "table" and type(entry.ModelAnimations) == "table"
-                    and #entry.ModelAnimations > 0 then
-                    local displayName = type(entry.Name) == "string" and entry.Name ~= ""
-                        and entry.Name or tostring(skinKey)
-                    local normalizedKey = normalizeWeaponModelName(skinKey)
-                    local normalizedDisplay = normalizeWeaponModelName(displayName)
-                    local skinNameMatches =
-                        (normalizedKey ~= "" and modelName:find(normalizedKey, 1, true) ~= nil)
-                        or (normalizedDisplay ~= "" and modelName:find(normalizedDisplay, 1, true) ~= nil)
-
-                    if skinNameMatches then
-                        for _, animationPair in ipairs(entry.ModelAnimations) do
-                            if type(animationPair) == "table"
-                                and normalizeModelAnimationId(animationPair.OriginalId)
-                                and normalizeModelAnimationId(animationPair.ReplacementId) then
-                                return true
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    return false
-end
-
-local function restoreAutomaticSprintSpringTargets()
-    for springObject in pairs(automaticSprintSpringTargets) do
-        if springObject and springObject.Parent then
-            local originalValue = automaticSprintSpringOriginalValues[springObject]
-            if originalValue ~= nil then
-                pcall(function()
-                    springObject.Value = originalValue
-                end)
-            end
-        end
-        automaticSprintSpringTargets[springObject] = nil
-        automaticSprintSpringOriginalValues[springObject] = nil
-    end
-end
 
 local function updateAutomaticAnimationMotionOverride()
     local currentViewModel = getCurrentFirstPersonViewModel()
     local shouldOverride = modelHasConfiguredAnimationReplacement(currentViewModel)
+    automaticAnimationMotionOverride = shouldOverride
 
-    if not shouldOverride then
-        if automaticAnimationMotionOverride then
-            restoreAutomaticSprintSpringTargets()
-        end
-        automaticAnimationMotionOverride = false
-        return
-    end
-
-    automaticAnimationMotionOverride = true
-    if not currentViewModel then return end
-
-    -- RIVALS stores this as a spring Value under the live item ViewModel.
-    -- Search descendants because the exact nesting differs between builds.
-    local sprintSpring = currentViewModel:FindFirstChild("_sprinting_spring", true)
-    if sprintSpring and sprintSpring:IsA("ValueBase") then
-        if automaticSprintSpringOriginalValues[sprintSpring] == nil then
-            automaticSprintSpringOriginalValues[sprintSpring] = sprintSpring.Value
-        end
-        automaticSprintSpringTargets[sprintSpring] = true
-        -- Reassert zero while the affected skin is equipped, since the game
-        -- may update the spring every frame. No other spring is modified.
-        pcall(function()
-            sprintSpring.Value = 0
-        end)
-    end
-
-    -- If the model was rebuilt while the affected skin remains equipped,
-    -- discard old spring references and restore any surviving old instance.
-    for springObject in pairs(automaticSprintSpringTargets) do
-        if not springObject or not springObject.Parent
-            or not springObject:IsDescendantOf(currentViewModel) then
-            if springObject and springObject.Parent then
-                local originalValue = automaticSprintSpringOriginalValues[springObject]
-                if originalValue ~= nil then
-                    pcall(function() springObject.Value = originalValue end)
-                end
+    -- The live Roblox Model is only the visual representation. The actual
+    -- procedural spring is a Lua field on the equipped FighterState item's
+    -- ViewModel table, which is what KICIA's MotionDisabler uses internally.
+    -- Route the skin decision to that exact equipped item through the
+    -- existing MotionDisabler instances instead of searching Model descendants.
+    local registry = tbl17.cache.AutomaticSprintMotionDisablers
+    local localPlayer = game:GetService("Players").LocalPlayer
+    if registry then
+        for disabler in pairs(registry) do
+            local fighterState = disabler and disabler._fighterState
+            -- Do not touch remote players' item springs; this is a local
+            -- first-person visual-only correction.
+            if fighterState and fighterState.Player == localPlayer
+                and disabler.SetAutomaticSprintingDisabled then
+                pcall(function()
+                    disabler:SetAutomaticSprintingDisabled(shouldOverride)
+                end)
             end
-            automaticSprintSpringTargets[springObject] = nil
-            automaticSprintSpringOriginalValues[springObject] = nil
         end
     end
 end
