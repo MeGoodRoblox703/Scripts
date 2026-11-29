@@ -60796,6 +60796,8 @@ local function getSkinModelAnimationReplacement(animationId)
         return false
     end
 
+    local uniqueFallback, fallbackConflict = nil, false
+
     for weaponName, skins in pairs(skinVisualOverrides) do
         if type(skins) == "table" then
             for originalSkinName, entry in pairs(skins) do
@@ -60804,7 +60806,6 @@ local function getSkinModelAnimationReplacement(animationId)
                     and #entry.ModelAnimations > 0 then
 
                     local detected = false
-
                     for _, object in ipairs(playerGui:GetDescendants()) do
                         if isEquippedWeaponImage(object, entry) then
                             detected = true
@@ -60812,26 +60813,23 @@ local function getSkinModelAnimationReplacement(animationId)
                         end
                     end
 
-                    if detected then
-                        for _, pair in ipairs(entry.ModelAnimations) do
-                            local originalId =
-                                normalizeModelAnimationId(pair.OriginalId)
-
-                            local replacementId =
-                                normalizeModelAnimationId(pair.ReplacementId)
-
-                            if originalId == normalized and replacementId then
-                                print(
-                                    "[Kicia] Detected modified skin icon: "
-                                    .. weaponName .. " / " .. originalSkinName
-                                )
-
-                                print(
-                                    "[Kicia] Animation replaced: "
-                                    .. originalId .. " -> " .. replacementId
-                                )
-
+                    for _, pair in ipairs(entry.ModelAnimations) do
+                        local originalId = normalizeModelAnimationId(pair.OriginalId)
+                        local replacementId = normalizeModelAnimationId(pair.ReplacementId)
+                        if originalId == normalized and replacementId then
+                            if detected then
+                                print("[Kicia] Equipped skin animation match: " .. weaponName .. " / " .. originalSkinName)
+                                print("[Kicia] Animation replaced: " .. originalId .. " -> " .. replacementId)
                                 return replacementId
+                            end
+
+                            -- Fallback for games whose equipped weapon HUD does not
+                            -- expose a recognizable skin icon. Only use this when
+                            -- the source animation maps to one unambiguous target.
+                            if uniqueFallback == nil then
+                                uniqueFallback = replacementId
+                            elseif uniqueFallback ~= replacementId then
+                                fallbackConflict = true
                             end
                         end
                     end
@@ -60840,10 +60838,19 @@ local function getSkinModelAnimationReplacement(animationId)
         end
     end
 
+    if uniqueFallback and not fallbackConflict then
+        print("[Kicia] Animation replaced by unique configured ID match: " .. normalized .. " -> " .. uniqueFallback)
+        return uniqueFallback
+    end
+    if fallbackConflict then
+        warn("[Kicia] Animation ID has multiple skin replacements; equip detection did not identify which skin is active: " .. normalized)
+    end
     return nil
 end
 
-local _skinAnimHookInstalled = getgenv().KiciaSkinModelAnimationHookInstalled == true
+-- Use a versioned flag so an older hook left alive by a previous script
+-- execution cannot prevent this corrected hook from being installed.
+local _skinAnimHookInstalled = getgenv().KiciaSkinModelAnimationHookInstalledV2 == true
 local _skinAnimOldNamecall
 -- Keep replacement Animation instances alive because Roblox may resolve the
 -- animation asset asynchronously after LoadAnimation returns.
@@ -60898,7 +60905,7 @@ if not _skinAnimHookInstalled then
             _skinAnimOldNamecall = hookmeta(game, "__namecall", newclosure and newclosure(wrapper) or wrapper)
         end)
         if hookOk then
-            getgenv().KiciaSkinModelAnimationHookInstalled = true
+            getgenv().KiciaSkinModelAnimationHookInstalledV2 = true
         else
             warn("[Kicia] Could not install local model animation replacement hook.")
         end
