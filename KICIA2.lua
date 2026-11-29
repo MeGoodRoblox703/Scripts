@@ -60406,7 +60406,7 @@ local skinEditStatus
 -- one replacement ID and is applied to every matching mesh under
 -- workspace.ViewModels.FirstPerson.
 local meshReplaceHeading = skinEditSection:AddLabel({
-    Label = "FIRST-PERSON MESH REPLACER - replace every matching mesh ID",
+    Label = "FIRST-PERSON + WORKSPACE SKIN MESH REPLACER - replace every matching mesh ID",
     TextColor = Color3.fromRGB(105, 190, 255),
 })
 local meshOriginalIdBox = skinEditSection:AddTextBox({
@@ -61296,6 +61296,75 @@ local function getFirstPersonMeshRoot()
     return viewModels and viewModels:FindFirstChild("FirstPerson") or nil
 end
 
+-- Also find skin models that the game places directly (or indirectly) in
+-- Workspace. Skin names come from the skin editor's real names and display
+-- names, so renamed skins are supported too. Matching is case-insensitive
+-- and ignores spaces/punctuation, but only models with a known skin name are
+-- added; this avoids scanning unrelated world geometry.
+local function normalizeSkinMeshName(value)
+    return tostring(value or ""):lower():gsub("[^%w]", "")
+end
+
+local function getMeshReplacementRoots()
+    local roots, seen, wantedNames = {}, {}, {}
+    local function addRoot(root)
+        if root and not seen[root] then
+            seen[root] = true
+            roots[#roots + 1] = root
+        end
+    end
+
+    addRoot(getFirstPersonMeshRoot())
+
+    for _, skins in pairs(skinVisualOverrides) do
+        if type(skins) == "table" then
+            for realName, override in pairs(skins) do
+                if type(realName) == "string" and realName ~= "" then
+                    wantedNames[normalizeSkinMeshName(realName)] = true
+                end
+                if type(override) == "table" and type(override.Name) == "string" and override.Name ~= "" then
+                    wantedNames[normalizeSkinMeshName(override.Name)] = true
+                end
+            end
+        end
+    end
+
+    -- Also register the game's own skin catalog names, not just names that
+    -- have a custom override configured in this editor.
+    pcall(function()
+        local catalog = v117 and v117.Skins
+        if type(catalog) == "table" then
+            for _, skinList in pairs(catalog) do
+                if type(skinList) == "table" then
+                    for key, entry in pairs(skinList) do
+                        if type(key) == "string" and key ~= "" then
+                            wantedNames[normalizeSkinMeshName(key)] = true
+                        end
+                        if type(entry) == "table" and type(entry.Name) == "string" and entry.Name ~= "" then
+                            wantedNames[normalizeSkinMeshName(entry.Name)] = true
+                        elseif type(entry) == "string" and entry ~= "" then
+                            wantedNames[normalizeSkinMeshName(entry)] = true
+                        end
+                    end
+                end
+            end
+        end
+    end)
+
+    if next(wantedNames) ~= nil then
+        for _, object in ipairs(workspace:GetDescendants()) do
+            if object:IsA("Model") then
+                local normalizedName = normalizeSkinMeshName(object.Name)
+                if normalizedName ~= "" and wantedNames[normalizedName] then
+                    addRoot(object)
+                end
+            end
+        end
+    end
+
+    return roots
+end
+
 local function applyMeshReplacementToObject(object, replacementMap)
     if not object or not object.Parent then return false end
 
@@ -61329,9 +61398,9 @@ local function applyMeshReplacementToObject(object, replacementMap)
 end
 
 local function applyAllFirstPersonMeshReplacements()
-    local root = getFirstPersonMeshRoot()
-    if not root then
-        return 0, 0, "workspace.ViewModels.FirstPerson was not found."
+    local roots = getMeshReplacementRoots()
+    if #roots == 0 then
+        return 0, 0, "No first-person viewmodel or matching skin model was found in Workspace."
     end
 
     local replacementMap = {}
@@ -61346,17 +61415,29 @@ local function applyAllFirstPersonMeshReplacements()
     end
 
     local matched, replaced = 0, 0
-    for _, object in ipairs(root:GetDescendants()) do
-        local meshId
-        if object:IsA("SpecialMesh") then
-            pcall(function() meshId = normalizeMeshAssetId(object.MeshId) end)
-        elseif object:IsA("MeshPart") then
-            pcall(function() meshId = normalizeMeshAssetId(object.MeshId) end)
+    local scanned = {}
+    for _, root in ipairs(roots) do
+        -- Include the root itself if it is a mesh-bearing instance, as well as
+        -- every descendant. A set prevents double-counting overlapping roots.
+        local objects = { root }
+        for _, descendant in ipairs(root:GetDescendants()) do
+            objects[#objects + 1] = descendant
         end
-        if meshId and replacementMap[meshId] then
-            matched = matched + 1
-            if applyMeshReplacementToObject(object, replacementMap) then
-                replaced = replaced + 1
+        for _, object in ipairs(objects) do
+            if not scanned[object] then
+                scanned[object] = true
+                local meshId
+                if object:IsA("SpecialMesh") then
+                    pcall(function() meshId = normalizeMeshAssetId(object.MeshId) end)
+                elseif object:IsA("MeshPart") then
+                    pcall(function() meshId = normalizeMeshAssetId(object.MeshId) end)
+                end
+                if meshId and replacementMap[meshId] then
+                    matched = matched + 1
+                    if applyMeshReplacementToObject(object, replacementMap) then
+                        replaced = replaced + 1
+                    end
+                end
             end
         end
     end
@@ -61497,13 +61578,13 @@ end)
 
 refreshMeshReplacementRows()
 
--- Re-scan as the first-person weapon viewmodel streams in or changes. The
--- scan is scoped strictly to ViewModels.FirstPerson and uses the active pairs.
+-- Re-scan as first-person viewmodels or named skin models stream in/change.
+-- Skin model roots are limited to names registered in the skin editor.
 task.spawn(function()
     while true do
         if #meshReplacementPairs > 0 then
-            local root = getFirstPersonMeshRoot()
-            if root then
+            local roots = getMeshReplacementRoots()
+            if #roots > 0 then
                 applyAllFirstPersonMeshReplacements()
             end
         end
