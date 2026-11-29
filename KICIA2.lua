@@ -61221,7 +61221,7 @@ local function getWeaponNameForAnimator(animator, firstPerson)
         if current:IsA("Model") then
             local modelName = normalizeWeaponModelName(current.Name)
             if modelName ~= "" then
-                local bestWeapon, bestSkinKey, bestDisplayName, bestLength = nil, nil, nil, 0
+                local bestWeapon, bestSkinKey, bestSkinToken, bestLength = nil, nil, nil, 0
 
                 -- The skin table key is the original skin/model name, while
                 -- entry.Name is the optional displayed skin name. A live
@@ -61236,20 +61236,23 @@ local function getWeaponNameForAnimator(animator, firstPerson)
                             local normalizedDisplay = normalizeWeaponModelName(displayName)
 
                             local matchedLength = 0
+                            local matchedToken = nil
                             if keyName ~= "" and modelName:find(keyName, 1, true) then
                                 matchedLength = #keyName
+                                matchedToken = tostring(skinKey)
                             end
                             if normalizedDisplay ~= "" and modelName:find(normalizedDisplay, 1, true)
                                 and #normalizedDisplay > matchedLength then
                                 matchedLength = #normalizedDisplay
+                                matchedToken = tostring(displayName)
                             end
 
-                            -- Prefer the most specific skin-name match. This
-                            -- also avoids a short skin name matching another.
+                            -- Prefer the most specific skin-name match and
+                            -- return the exact token found in the model name.
                             if matchedLength > bestLength then
                                 bestWeapon = weaponName
                                 bestSkinKey = skinKey
-                                bestDisplayName = displayName
+                                bestSkinToken = matchedToken
                                 bestLength = matchedLength
                             end
                         end
@@ -61257,7 +61260,7 @@ local function getWeaponNameForAnimator(animator, firstPerson)
                 end
 
                 if bestWeapon then
-                    return bestWeapon, bestSkinKey, current, bestDisplayName
+                    return bestWeapon, bestSkinKey, current, bestSkinToken
                 end
 
                 -- Keep exact weapon identification for animation replacement,
@@ -61399,18 +61402,34 @@ local function getWeaponAnimationSoundEffects(weaponName, skinName, wantedSlot)
 end
 
 local function cleanupWeaponWorkspaceSounds(weaponName)
-    local key = tostring(weaponName or "")
-    -- Invalidate every delayed cue callback from this equip cycle first.
-    weaponSoundGeneration[key] = (weaponSoundGeneration[key] or 0) + 1
-    local sounds = activeWeaponSounds[key]
-    if sounds then
-        for sound in pairs(sounds) do
-            if sound then
-                pcall(function() sound:Stop() end)
-                pcall(function() sound:Destroy() end)
-            end
+    local weaponPrefix = tostring(weaponName or "") .. "|"
+
+    -- Invalidate every per-skin delayed cue and destroy every tracked sound
+    -- belonging to this weapon. Playback keys are weaponName|skinName.
+    for key in pairs(weaponSoundGeneration) do
+        if key == tostring(weaponName or "") or key:sub(1, #weaponPrefix) == weaponPrefix then
+            weaponSoundGeneration[key] = (weaponSoundGeneration[key] or 0) + 1
         end
-        activeWeaponSounds[key] = nil
+    end
+    -- Also invalidate skin keys whose sounds are still waiting in task.delay
+    -- and therefore have not created an Instance or tracking-table entry yet.
+    local configuredSkins = skinVisualOverrides[weaponName]
+    if type(configuredSkins) == "table" then
+        for skinKey in pairs(configuredSkins) do
+            local combinedKey = tostring(weaponName or "") .. "|" .. tostring(skinKey)
+            weaponSoundGeneration[combinedKey] = (weaponSoundGeneration[combinedKey] or 0) + 1
+        end
+    end
+    for key, sounds in pairs(activeWeaponSounds) do
+        if key == tostring(weaponName or "") or key:sub(1, #weaponPrefix) == weaponPrefix then
+            for sound in pairs(sounds) do
+                if sound then
+                    pcall(function() sound:Stop() end)
+                    pcall(function() sound:Destroy() end)
+                end
+            end
+            activeWeaponSounds[key] = nil
+        end
     end
 
     -- Also catch an instance that was parented before it could be registered
