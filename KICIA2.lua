@@ -62338,22 +62338,19 @@ local function stopAllPlayingAnimationTracks(animator, exceptTrack)
     end
 end
 
--- When idle loads, it stops ONLY these slots (not Equip, Sprint, or anything else).
-local IDLE_STOPS_SLOTS = { Shoot = true, Reload = true, ["Reload Empty"] = true, Inspect = true }
-
 local function stopConflictingReplacementTracks(animator, incomingSlot, incomingTrack)
-    if incomingSlot == "Shoot" or incomingSlot == "Reload" or incomingSlot == "Reload Empty" then
-        -- Shoot and Reload stop ALL animations: every replacement track and every
-        -- native track on this Animator (except the incoming source track,
-        -- which the handler stops itself once the replacement is playing).
-        stopAnimatorReplacementTracks(animator)
-        stopAllPlayingAnimationTracks(animator, incomingTrack)
-    elseif incomingSlot == "Equip" then
+    if incomingSlot == "Shoot" then
+        -- Shoot takes over from the custom idle, then idle is restarted
+        -- by the Shoot replacement's Stopped callback.
+        stopAnimatorReplacementTracks(animator, { Idle = true, Shoot = true })
+    elseif incomingSlot == "Equip" or incomingSlot == "Reload" or incomingSlot == "Reload Empty" then
         stopAnimatorReplacementTracks(animator)
     elseif incomingSlot == "Idle" then
-        -- Idle only stops Shoot / Reload / Reload Empty / Inspect, then plays.
-        -- Everything else (Equip, Sprint, native tracks) is left alone.
-        stopAnimatorReplacementTracks(animator, IDLE_STOPS_SLOTS)
+        -- When an idle animation is requested, stop every other animation
+        -- on this Animator while preserving the incoming idle source track
+        -- until its replacement has loaded.
+        stopAnimatorReplacementTracks(animator)
+        stopAllPlayingAnimationTracks(animator, incomingTrack)
     elseif incomingSlot == "Sprint" then
         stopAnimatorReplacementTracks(animator, { Idle = true })
     elseif incomingSlot == "Inspect" then
@@ -62677,39 +62674,7 @@ local function getWeaponSlotReplacement(weaponName, wantedSlot)
     return uniqueId, uniqueSpeed
 end
 
--- A weapon counts as equipped while its Animator is still inside the same
--- animation root the script is watching it under (this is the same test the
--- script already uses to detect an unequip). It does NOT depend on the weapon
--- name resolving, so it cannot skip replacements that worked before.
--- Prints to the console when an animation is skipped or blocked. Set to false to silence.
-local KICIA_ANIM_DEBUG = true
-local gateSkipReported = setmetatable({}, { __mode = "k" })
-
-local function isWeaponEquipped(animator, root)
-    if not animator or not animator.Parent then return false end
-    if root == nil then return true end
-    return animator == root or animator:IsDescendantOf(root)
-end
-
--- Shoot / Reload / Reload Empty "stop all animations". While one of their
--- replacement tracks is playing, other animations may not start.
-local STOP_ALL_ACTION_SLOTS = { Shoot = true, Reload = true, ["Reload Empty"] = true }
-local function isStopAllActionPlaying(animator)
-    local tracks = activeReplacementTracks[animator]
-    if not tracks then return false end
-    for _, record in pairs(tracks) do
-        if type(record) == "table" and STOP_ALL_ACTION_SLOTS[record.Slot] and record.Track then
-            local playing = false
-            pcall(function() playing = record.Track.IsPlaying end)
-            if playing then return true end
-        end
-    end
-    return false
-end
-
-local function playIdleReplacementIfClear(animator, weaponName, priority, root)
-    -- Never restart idle for a weapon that is no longer equipped.
-    if not isWeaponEquipped(animator, root) then return end
+local function playIdleReplacementIfClear(animator, weaponName, priority)
     local idleId, idleSpeed = getWeaponSlotReplacement(weaponName, "Idle")
     if not idleId then return end
     idleSpeed = math.clamp(tonumber(idleSpeed) or 1, 0.1, 5)
@@ -62724,19 +62689,10 @@ local function playIdleReplacementIfClear(animator, weaponName, priority, root)
         end
     end
 
-    -- Restart must not override anything: if any other replacement
-    -- animation is still playing, do nothing and change nothing.
-    local active = activeReplacementTracks[animator]
-    if active then
-        for _, record in pairs(active) do
-            local otherTrack = type(record) == "table" and record.Track or record
-            if otherTrack then
-                local playing = false
-                pcall(function() playing = otherTrack.IsPlaying end)
-                if playing then return end
-            end
-        end
-    end
+    -- Idle is the final fallback: clear every replacement and every native
+    -- animation still playing before starting the configured idle.
+    stopAnimatorReplacementTracks(animator)
+    stopAllPlayingAnimationTracks(animator)
 
     local ok, idleTrack = pcall(function()
         return animator:LoadAnimation(getReplacementAnimation(idleId))
@@ -62822,37 +62778,6 @@ local function watchWeaponAnimator(animator, firstPerson)
         local weaponName, skinName, soundViewModel, skinDisplayName = getWeaponNameForAnimator(animator, firstPerson)
         local replacementId, replacementSlot, configuredAnimationSpeed =
             getWeaponAnimationReplacement(weaponName, sourceAnimation.AnimationId)
-
-        -- Only edit animations while this weapon is equipped; otherwise
-        -- leave the game's animation completely untouched. The Equip
-        -- animation itself is exempt: it is what plays while the viewmodel is
-        -- being set up, so it must never be skipped by this check.
-        if replacementSlot ~= "Equip" and not isWeaponEquipped(animator, firstPerson) then
-            if KICIA_ANIM_DEBUG and replacementId and not gateSkipReported[animator] then
-                gateSkipReported[animator] = true
-                print("[Kicia anim] skipped '" .. tostring(replacementSlot)
-                    .. "' replacement: animator not inside its watched root")
-            end
-            return
-        end
-
-        -- While Shoot / Reload / Reload Empty is playing, any other animation
-        -- that starts (native, unreplaced, Sprint, Inspect...) is stopped
-        -- immediately. Only another Shoot/Reload, the Idle (which stops them
-        -- by design) and Equip are allowed through.
-        if isStopAllActionPlaying(animator) then
-            local allowed = replacementId ~= nil and (STOP_ALL_ACTION_SLOTS[replacementSlot]
-                or replacementSlot == "Idle" or replacementSlot == "Equip")
-            if not allowed then
-                if KICIA_ANIM_DEBUG then
-                    print("[Kicia anim] blocked '" .. tostring(sourceAnimation.Name)
-                        .. "' (" .. tostring(sourceAnimation.AnimationId) .. ") during Shoot/Reload")
-                end
-                pcall(function() track:Stop(0.05) end)
-                return
-            end
-        end
-
         if not replacementId then return end
 
         -- A sprint replacement is valid only while the local player is
@@ -62916,8 +62841,8 @@ local function watchWeaponAnimator(animator, firstPerson)
             existingTracks[sourceId] = nil
         end
 
-        -- Idle stops Shoot / Reload / Reload Empty / Inspect (see
-        -- stopConflictingReplacementTracks).
+        -- Idle may interrupt Shoot. The Idle slot's conflict rule below
+        -- stops the active Shoot replacement before the Idle replacement loads.
         stopConflictingReplacementTracks(animator, replacementSlot, track)
         local tracks = activeReplacementTracks[animator]
         if not tracks then
@@ -62960,17 +62885,17 @@ local function watchWeaponAnimator(animator, firstPerson)
                 if next(currentTracks) == nil then activeReplacementTracks[animator] = nil end
             end
 
-            -- Return to the configured idle after Equip, Shoot, Sprint, or
-            -- Reload / Reload Empty finishes. The restart never stops or
-            -- overrides another animation: if any other replacement is still
-            -- active, it does nothing.
+            -- Return to the configured idle after Equip, Shoot, or Sprint
+            -- finishes, but only when no other action replacement is active.
             if replacementSlot == "Equip" or replacementSlot == "Shoot"
                 or replacementSlot == "Sprint" or replacementSlot == "Reload"
                 or replacementSlot == "Reload Empty" then
+                -- Both normal and empty reload replacements return to the
+                -- configured REPLACEMENT Idle animation when they finish.
                 task.defer(function()
                     -- Wait one scheduler turn for the stopped track to be
-                    -- removed from the active tracks.
-                    playIdleReplacementIfClear(animator, weaponName, priority, firstPerson)
+                    -- removed from Animator:GetPlayingAnimationTracks().
+                    playIdleReplacementIfClear(animator, weaponName, priority)
                 end)
             end
         end)
@@ -62987,13 +62912,6 @@ local function watchWeaponAnimator(animator, firstPerson)
             replacementTrack.Looped = looped
         end
         replacementTrack:Play(0.1, 1, speed)
-        if STOP_ALL_ACTION_SLOTS[replacementSlot] then
-            -- Catch anything the game started in the same frame as the shot
-            -- or reload, after our first sweep already ran.
-            task.defer(function()
-                stopAllPlayingAnimationTracks(animator, replacementTrack)
-            end)
-        end
         playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplayName, soundViewModel, replacementSlot or "", replacementTrack)
 
         -- Stop only the exact source track being replaced. Suppress the
