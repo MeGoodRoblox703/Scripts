@@ -62677,18 +62677,18 @@ local function getWeaponSlotReplacement(weaponName, wantedSlot)
     return uniqueId, uniqueSpeed
 end
 
--- A weapon counts as equipped only while its viewmodel (this Animator) is
--- inside workspace.ViewModels.FirstPerson and resolves to a known weapon.
--- When it is not equipped, none of the animation edits are applied.
--- Prints to the console when an animation is blocked. Set to false to silence.
+-- A weapon counts as equipped while its Animator is still inside the same
+-- animation root the script is watching it under (this is the same test the
+-- script already uses to detect an unequip). It does NOT depend on the weapon
+-- name resolving, so it cannot skip replacements that worked before.
+-- Prints to the console when an animation is skipped or blocked. Set to false to silence.
 local KICIA_ANIM_DEBUG = true
+local gateSkipReported = setmetatable({}, { __mode = "k" })
 
-local function isWeaponEquipped(animator, weaponName)
-    if not weaponName or not animator or not animator.Parent then return false end
-    local viewModels = workspace:FindFirstChild("ViewModels")
-    local firstPerson = viewModels and viewModels:FindFirstChild("FirstPerson")
-    if not firstPerson then return false end
-    return animator == firstPerson or animator:IsDescendantOf(firstPerson)
+local function isWeaponEquipped(animator, root)
+    if not animator or not animator.Parent then return false end
+    if root == nil then return true end
+    return animator == root or animator:IsDescendantOf(root)
 end
 
 -- Shoot / Reload / Reload Empty "stop all animations". While one of their
@@ -62707,9 +62707,9 @@ local function isStopAllActionPlaying(animator)
     return false
 end
 
-local function playIdleReplacementIfClear(animator, weaponName, priority)
+local function playIdleReplacementIfClear(animator, weaponName, priority, root)
     -- Never restart idle for a weapon that is no longer equipped.
-    if not isWeaponEquipped(animator, weaponName) then return end
+    if not isWeaponEquipped(animator, root) then return end
     local idleId, idleSpeed = getWeaponSlotReplacement(weaponName, "Idle")
     if not idleId then return end
     idleSpeed = math.clamp(tonumber(idleSpeed) or 1, 0.1, 5)
@@ -62827,7 +62827,12 @@ local function watchWeaponAnimator(animator, firstPerson)
         -- leave the game's animation completely untouched. The Equip
         -- animation itself is exempt: it is what plays while the viewmodel is
         -- being set up, so it must never be skipped by this check.
-        if replacementSlot ~= "Equip" and not isWeaponEquipped(animator, weaponName) then
+        if replacementSlot ~= "Equip" and not isWeaponEquipped(animator, firstPerson) then
+            if KICIA_ANIM_DEBUG and replacementId and not gateSkipReported[animator] then
+                gateSkipReported[animator] = true
+                print("[Kicia anim] skipped '" .. tostring(replacementSlot)
+                    .. "' replacement: animator not inside its watched root")
+            end
             return
         end
 
@@ -62965,7 +62970,7 @@ local function watchWeaponAnimator(animator, firstPerson)
                 task.defer(function()
                     -- Wait one scheduler turn for the stopped track to be
                     -- removed from the active tracks.
-                    playIdleReplacementIfClear(animator, weaponName, priority)
+                    playIdleReplacementIfClear(animator, weaponName, priority, firstPerson)
                 end)
             end
         end)
