@@ -62761,20 +62761,24 @@ local function playIdleReplacementIfClear(animator, weaponName, priority, root)
     if not idleId then return end
     idleSpeed = math.clamp(tonumber(idleSpeed) or 1, 0.1, 5)
 
+    -- Idle stops ALL other animations (replacement and native) the moment it
+    -- tries to load, even if an idle is already running (that one is kept).
+    local existingIdle = nil
     local tracks = activeReplacementTracks[animator]
     if tracks then
-        -- An idle is already active; do not stack another copy.
         for _, record in pairs(tracks) do
             local existingTrack = type(record) == "table" and record.Track or record
             local slot = type(record) == "table" and record.Slot or ""
-            if slot == "Idle" and existingTrack then return end
+            if slot == "Idle" and existingTrack then existingIdle = existingTrack end
         end
     end
-
-    -- Idle stops every other animation (replacement and native) before
-    -- starting, same as when the game triggers the idle.
-    stopAnimatorReplacementTracks(animator)
-    stopEveryTrack(animator, root)
+    stopAnimatorReplacementTracks(animator, {
+        Equip = true, Shoot = true, Sprint = true, Reload = true,
+        ["Reload Empty"] = true, Inspect = true,
+    })
+    stopEveryTrack(animator, root, existingIdle and { [existingIdle] = true } or nil)
+    -- An idle is already active; do not stack another copy.
+    if existingIdle then return end
 
     local ok, idleTrack = pcall(function()
         return animator:LoadAnimation(getReplacementAnimation(idleId))
@@ -62861,6 +62865,22 @@ local function watchWeaponAnimator(animator, firstPerson)
         local weaponName, skinName, soundViewModel, skinDisplayName = getWeaponNameForAnimator(animator, firstPerson)
         local replacementId, replacementSlot, configuredAnimationSpeed =
             getWeaponAnimationReplacement(weaponName, sourceAnimation.AnimationId)
+
+        -- The moment an idle TRIES to load (configured Idle replacement, or
+        -- the weapon's native idle track), stop ALL animations - before any
+        -- gate or early return below can skip it. Only for the equipped weapon.
+        local isIdleLoad = replacementSlot == "Idle"
+            or (weaponName ~= nil
+                and string.find(string.lower(tostring(sourceAnimation.Name)), "idle", 1, true) ~= nil)
+        if isIdleLoad and isWeaponEquipped(animator, firstPerson) then
+            stopAnimatorReplacementTracks(animator)
+            stopEveryTrack(animator, firstPerson, { [track] = true })
+            if not replacementId then
+                -- Native idle with no replacement: keep the native idle, and
+                -- re-sweep for anything the game starts alongside it.
+                scheduleIdleSweeps(animator, firstPerson, track)
+            end
+        end
 
         -- Only edit animations while this weapon is equipped; otherwise
         -- leave the game's animation completely untouched. The Equip
