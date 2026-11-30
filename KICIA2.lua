@@ -62338,7 +62338,7 @@ local function stopAllPlayingAnimationTracks(animator, exceptTrack)
     end
 end
 
-local function stopConflictingReplacementTracks(animator, incomingSlot, incomingTrack)
+local function stopConflictingReplacementTracks(animator, incomingSlot)
     if incomingSlot == "Shoot" then
         -- Shoot takes over from the custom idle, then idle is restarted
         -- by the Shoot replacement's Stopped callback.
@@ -62346,11 +62346,9 @@ local function stopConflictingReplacementTracks(animator, incomingSlot, incoming
     elseif incomingSlot == "Equip" or incomingSlot == "Reload" or incomingSlot == "Reload Empty" then
         stopAnimatorReplacementTracks(animator)
     elseif incomingSlot == "Idle" then
-        -- When an idle animation is requested, stop every other animation
-        -- on this Animator while preserving the incoming idle source track
-        -- until its replacement has loaded.
+        -- A requested idle takes priority over every other animation.
         stopAnimatorReplacementTracks(animator)
-        stopAllPlayingAnimationTracks(animator, incomingTrack)
+        stopAllPlayingAnimationTracks(animator)
     elseif incomingSlot == "Sprint" then
         stopAnimatorReplacementTracks(animator, { Idle = true })
     elseif incomingSlot == "Inspect" then
@@ -62843,7 +62841,7 @@ local function watchWeaponAnimator(animator, firstPerson)
 
         -- Idle may interrupt Shoot. The Idle slot's conflict rule below
         -- stops the active Shoot replacement before the Idle replacement loads.
-        stopConflictingReplacementTracks(animator, replacementSlot, track)
+        stopConflictingReplacementTracks(animator, replacementSlot)
         local tracks = activeReplacementTracks[animator]
         if not tracks then
             tracks = {}
@@ -62950,68 +62948,13 @@ end)
 
 task.spawn(function()
     while true do
-        -- Only allow first-person weapon animations while a configured skin
-        -- name is actually present in a Model under workspace.ViewModels.FirstPerson.
-        local viewModels = workspace:FindFirstChild("ViewModels")
-        local firstPerson = viewModels and viewModels:FindFirstChild("FirstPerson")
-        local hasConfiguredSkinModel = firstPerson ~= nil
-            and getConfiguredSkinModelInsideFirstPerson() ~= nil
-
-        if firstPerson then
-            local function inspectFirstPersonAnimator(animator)
-                if not hasConfiguredSkinModel then
-                    -- Resolve this Animator's own weapon model. Only suppress
-                    -- animations for a weapon that has a configured modified
-                    -- skin animation entry; leave unrelated guns untouched.
-                    local weaponName, skinName = getWeaponNameForAnimator(animator, firstPerson)
-                    local weaponSkins = weaponName and skinVisualOverrides[weaponName]
-                    local hasConfiguredModifiedSkin = false
-                    if weaponSkins and skinName == nil then
-                        for _, entry in pairs(weaponSkins) do
-                            if type(entry) == "table" and type(entry.ModelAnimations) == "table" then
-                                for _, pair in ipairs(entry.ModelAnimations) do
-                                    if type(pair) == "table"
-                                        and normalizeModelAnimationId(pair.OriginalId)
-                                        and normalizeModelAnimationId(pair.ReplacementId) then
-                                        hasConfiguredModifiedSkin = true
-                                        break
-                                    end
-                                end
-                            end
-                            if hasConfiguredModifiedSkin then break end
-                        end
-                    end
-
-                    if hasConfiguredModifiedSkin then
-                        -- Stop only this modified-skin gun's tracks, including
-                        -- custom replacement tracks, not every FirstPerson gun.
-                        stopAnimatorReplacementTracks(animator)
-                        stopAllPlayingAnimationTracks(animator)
-                    end
-                end
-                watchWeaponAnimator(animator, firstPerson)
-            end
-
-            if firstPerson:IsA("Animator") then
-                inspectFirstPersonAnimator(firstPerson)
-            end
-            for _, object in ipairs(firstPerson:GetDescendants()) do
-                if object:IsA("Animator") then
-                    inspectFirstPersonAnimator(object)
-                end
-            end
-        end
-
-        -- Keep the existing watcher for any other animation roots as well.
         for _, root in ipairs(getAnimationRoots()) do
-            if root ~= firstPerson then
-                if root:IsA("Animator") then
-                    watchWeaponAnimator(root, root)
-                end
-                for _, object in ipairs(root:GetDescendants()) do
-                    if object:IsA("Animator") then
-                        watchWeaponAnimator(object, root)
-                    end
+            if root:IsA("Animator") then
+                watchWeaponAnimator(root, root)
+            end
+            for _, object in ipairs(root:GetDescendants()) do
+                if object:IsA("Animator") then
+                    watchWeaponAnimator(object, root)
                 end
             end
         end
