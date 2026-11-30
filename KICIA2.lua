@@ -62338,9 +62338,6 @@ local function stopAllPlayingAnimationTracks(animator, exceptTrack)
     end
 end
 
--- When idle loads, it stops ONLY these slots (not Equip, Sprint, or anything else).
-local IDLE_STOPS_SLOTS = { Shoot = true, Reload = true, ["Reload Empty"] = true, Inspect = true }
-
 local function stopConflictingReplacementTracks(animator, incomingSlot, incomingTrack)
     if incomingSlot == "Shoot" or incomingSlot == "Reload" or incomingSlot == "Reload Empty" then
         -- Shoot and Reload stop ALL animations: every replacement track and every
@@ -62351,30 +62348,10 @@ local function stopConflictingReplacementTracks(animator, incomingSlot, incoming
     elseif incomingSlot == "Equip" then
         stopAnimatorReplacementTracks(animator)
     elseif incomingSlot == "Idle" then
-        -- The one exception is Sprint: if its replacement is still active
-        -- when Idle arrives, let Sprint continue instead of interrupting it.
-        -- Any other animation should still be stopped by Idle as usual.
-        local sprintIsPlaying = false
-        local tracks = activeReplacementTracks[animator]
-        if tracks then
-            for _, record in pairs(tracks) do
-                local replacementTrack = type(record) == "table" and record.Track or record
-                local slot = type(record) == "table" and record.Slot or ""
-                if slot == "Sprint" and replacementTrack then
-                    local playing = false
-                    pcall(function() playing = replacementTrack.IsPlaying end)
-                    if playing then
-                        sprintIsPlaying = true
-                        break
-                    end
-                end
-            end
-        end
-
-        if not sprintIsPlaying then
-            stopAnimatorReplacementTracks(animator)
-            stopAllPlayingAnimationTracks(animator, incomingTrack)
-        end
+        -- Whenever Idle loads, stop every other replacement and native
+        -- animation track so Idle takes over immediately.
+        stopAnimatorReplacementTracks(animator)
+        stopAllPlayingAnimationTracks(animator, incomingTrack)
     elseif incomingSlot == "Sprint" then
         stopAnimatorReplacementTracks(animator, { Idle = true })
     elseif incomingSlot == "Inspect" then
@@ -62920,8 +62897,7 @@ local function watchWeaponAnimator(animator, firstPerson)
             existingTracks[sourceId] = nil
         end
 
-        -- Idle stops Shoot / Reload / Reload Empty / Inspect (see
-        -- stopConflictingReplacementTracks).
+        -- Idle stops all other animations (see stopConflictingReplacementTracks).
         stopConflictingReplacementTracks(animator, replacementSlot, track)
         local tracks = activeReplacementTracks[animator]
         if not tracks then
