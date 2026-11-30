@@ -62338,7 +62338,19 @@ local function stopAllPlayingAnimationTracks(animator, exceptTrack)
     end
 end
 
--- Idle is a full animation reset: when the replacement Idle loads, stop
+-- If an Idle source animation arrives immediately after one of these actions
+-- finishes, let it pass without clearing the other tracks.
+local recentIdleActionCompletion = setmetatable({}, { __mode = "k" })
+local IDLE_ACTION_GRACE_PERIOD = 0.75
+local IDLE_PASSIVE_AFTER_ACTIONS = {
+    Equip = true,
+    Shoot = true,
+    Reload = true,
+    ["Reload Empty"] = true,
+    Sprint = true,
+}
+
+-- Idle is a full animation reset except when it follows one of the actions above.
 -- every other replacement track and every native track on this Animator.
 -- The incoming source track is excluded here because the handler stops it
 -- immediately after the replacement track has successfully started.
@@ -62352,9 +62364,18 @@ local function stopConflictingReplacementTracks(animator, incomingSlot, incoming
     elseif incomingSlot == "Equip" then
         stopAnimatorReplacementTracks(animator)
     elseif incomingSlot == "Idle" then
-        -- Idle now clears every active replacement and native animation.
-        stopAnimatorReplacementTracks(animator)
-        stopAllPlayingAnimationTracks(animator, incomingTrack)
+        local completedAt = recentIdleActionCompletion[animator]
+        local isImmediatelyAfterAction = completedAt
+            and (os.clock() - completedAt) <= IDLE_ACTION_GRACE_PERIOD
+
+        -- Consume the exception once. Idle after Equip / Shoot / Reload /
+        -- Sprint must not interrupt anything; all other Idle loads remain
+        -- a full reset.
+        recentIdleActionCompletion[animator] = nil
+        if not isImmediatelyAfterAction then
+            stopAnimatorReplacementTracks(animator)
+            stopAllPlayingAnimationTracks(animator, incomingTrack)
+        end
     elseif incomingSlot == "Sprint" then
         stopAnimatorReplacementTracks(animator, { Idle = true })
     elseif incomingSlot == "Inspect" then
@@ -62942,6 +62963,10 @@ local function watchWeaponAnimator(animator, firstPerson)
             end
         end)
         replacementTrack.Stopped:Connect(function()
+            if IDLE_PASSIVE_AFTER_ACTIONS[replacementSlot] then
+                recentIdleActionCompletion[animator] = os.clock()
+            end
+
             local currentTracks = activeReplacementTracks[animator]
             local currentRecord = currentTracks and currentTracks[sourceId]
             if currentRecord and (currentRecord == replacementTrack or currentRecord.Track == replacementTrack) then
@@ -62960,6 +62985,9 @@ local function watchWeaponAnimator(animator, firstPerson)
                     -- Wait one scheduler turn for the stopped track to be
                     -- removed from the active tracks.
                     playIdleReplacementIfClear(animator, weaponName, priority)
+                    -- Automatic idle return after these actions is passive;
+                    -- don't let its exception leak into a later unrelated Idle.
+                    recentIdleActionCompletion[animator] = nil
                 end)
             end
         end)
