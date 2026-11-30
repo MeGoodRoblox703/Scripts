@@ -62326,12 +62326,15 @@ local function stopAnimatorReplacementTracks(animator, slotsToStop)
 end
 
 local function stopConflictingReplacementTracks(animator, incomingSlot)
-    if incomingSlot == "Equip" or incomingSlot == "Shoot" or incomingSlot == "Reload" or incomingSlot == "Reload Empty" then
+    if incomingSlot == "Shoot" then
+        -- Shoot takes over from the custom idle, then the idle is restarted
+        -- by the Shoot replacement's Stopped callback.
+        stopAnimatorReplacementTracks(animator, { Idle = true, Shoot = true })
+    elseif incomingSlot == "Equip" or incomingSlot == "Reload" or incomingSlot == "Reload Empty" then
         stopAnimatorReplacementTracks(animator)
     elseif incomingSlot == "Idle" then
-        -- The configured idle is an override: clear every replacement slot,
-        -- including Equip, Reload, Sprint, and Inspect, before it takes over.
-        stopAnimatorReplacementTracks(animator)
+        -- Idle must not interrupt a Shoot that is currently playing.
+        stopAnimatorReplacementTracks(animator, { Equip = true, Idle = true })
     elseif incomingSlot == "Sprint" then
         stopAnimatorReplacementTracks(animator, { Idle = true })
     elseif incomingSlot == "Inspect" then
@@ -62662,20 +62665,15 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
 
     local tracks = activeReplacementTracks[animator]
     if tracks then
+        for _, record in pairs(tracks) do
+            local slot = type(record) == "table" and record.Slot or ""
+            if slot ~= "Idle" then return end
+        end
         -- An idle is already active; do not stack another copy.
         for _, record in pairs(tracks) do
-            if type(record) == "table" and record.Slot == "Idle" then
-                local existingIdle = record.Track
-                local playing = false
-                pcall(function() playing = existingIdle and existingIdle.IsPlaying end)
-                if playing then return end
-            end
+            if (type(record) == "table" and record.Slot == "Idle") then return end
         end
     end
-
-    -- Auto-idle is also an override when an action finishes. Clear any
-    -- leftover replacement tracks instead of refusing to start the idle.
-    stopAnimatorReplacementTracks(animator)
 
     local ok, idleTrack = pcall(function()
         return animator:LoadAnimation(getReplacementAnimation(idleId))
@@ -62683,9 +62681,7 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
     if not ok or not idleTrack then return end
 
     allowedReplacementTracks[idleTrack] = true
-    -- Action4 is Roblox's highest animation priority, so the custom idle can
-    -- cover any lower-priority weapon animation.
-    idleTrack.Priority = Enum.AnimationPriority.Action4
+    idleTrack.Priority = priority or Enum.AnimationPriority.Idle
     idleTrack.Looped = true
     local sourceKey = "__auto_idle"
     if not activeReplacementTracks[animator] then activeReplacementTracks[animator] = {} end
@@ -62878,6 +62874,8 @@ local function watchWeaponAnimator(animator, firstPerson)
                 -- Both normal and empty reload replacements return to the
                 -- configured REPLACEMENT Idle animation when they finish.
                 task.defer(function()
+                    -- Wait one scheduler turn for the stopped track to be
+                    -- removed from Animator:GetPlayingAnimationTracks().
                     playIdleReplacementIfClear(animator, weaponName, priority)
                 end)
             end
@@ -62885,21 +62883,11 @@ local function watchWeaponAnimator(animator, firstPerson)
         -- Keep sprint at Movement priority so it cannot visually cover
         -- higher-priority Equip or Shoot actions, even if their source track
         -- uses a lower-than-expected priority.
-        if replacementSlot == "Idle" then
-            -- Stop every currently playing track on this weapon Animator so
-            -- equal-priority or lingering tracks cannot blend over the idle.
-            local playingTracks = {}
-            pcall(function() playingTracks = animator:GetPlayingAnimationTracks() end)
-            for _, playingTrack in ipairs(playingTracks) do
-                if playingTrack ~= replacementTrack then
-                    pcall(function() playingTrack:Stop(0.05) end)
-                end
-            end
-            replacementTrack.Priority = Enum.AnimationPriority.Action4
-        else
-            replacementTrack.Priority = replacementSlot == "Sprint" and Enum.AnimationPriority.Movement or priority
-        end
-        replacementTrack.Looped = looped
+        -- Keep the source animation's priority unchanged (except the
+        -- existing Sprint movement rule). Shoot replacements must be one-shot
+        -- so their Stopped event can bring the configured idle back.
+        replacementTrack.Priority = replacementSlot == "Sprint" and Enum.AnimationPriority.Movement or priority
+        replacementTrack.Looped = replacementSlot == "Shoot" and false or looped
         replacementTrack:Play(0.1, 1, speed)
         playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplayName, soundViewModel, replacementSlot or "", replacementTrack)
 
