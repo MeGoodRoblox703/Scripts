@@ -62680,6 +62680,9 @@ end
 -- A weapon counts as equipped only while its viewmodel (this Animator) is
 -- inside workspace.ViewModels.FirstPerson and resolves to a known weapon.
 -- When it is not equipped, none of the animation edits are applied.
+-- Prints to the console when an animation is blocked. Set to false to silence.
+local KICIA_ANIM_DEBUG = true
+
 local function isWeaponEquipped(animator, weaponName)
     if not weaponName or not animator or not animator.Parent then return false end
     local viewModels = workspace:FindFirstChild("ViewModels")
@@ -62817,11 +62820,16 @@ local function watchWeaponAnimator(animator, firstPerson)
         local sourceAnimation = track.Animation
         if not sourceAnimation then return end
         local weaponName, skinName, soundViewModel, skinDisplayName = getWeaponNameForAnimator(animator, firstPerson)
-        -- Only edit animations while this weapon is equipped; otherwise
-        -- leave the game's animation completely untouched.
-        if not isWeaponEquipped(animator, weaponName) then return end
         local replacementId, replacementSlot, configuredAnimationSpeed =
             getWeaponAnimationReplacement(weaponName, sourceAnimation.AnimationId)
+
+        -- Only edit animations while this weapon is equipped; otherwise
+        -- leave the game's animation completely untouched. The Equip
+        -- animation itself is exempt: it is what plays while the viewmodel is
+        -- being set up, so it must never be skipped by this check.
+        if replacementSlot ~= "Equip" and not isWeaponEquipped(animator, weaponName) then
+            return
+        end
 
         -- While Shoot / Reload / Reload Empty is playing, any other animation
         -- that starts (native, unreplaced, Sprint, Inspect...) is stopped
@@ -62831,6 +62839,10 @@ local function watchWeaponAnimator(animator, firstPerson)
             local allowed = replacementId ~= nil and (STOP_ALL_ACTION_SLOTS[replacementSlot]
                 or replacementSlot == "Idle" or replacementSlot == "Equip")
             if not allowed then
+                if KICIA_ANIM_DEBUG then
+                    print("[Kicia anim] blocked '" .. tostring(sourceAnimation.Name)
+                        .. "' (" .. tostring(sourceAnimation.AnimationId) .. ") during Shoot/Reload")
+                end
                 pcall(function() track:Stop(0.05) end)
                 return
             end
