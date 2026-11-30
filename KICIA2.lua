@@ -62342,12 +62342,8 @@ end
 local IDLE_STOPS_SLOTS = { Shoot = true, Reload = true, ["Reload Empty"] = true, Inspect = true }
 
 local function stopConflictingReplacementTracks(animator, incomingSlot, incomingTrack)
-    if incomingSlot == "Shoot" then
-        -- Shoot takes over from the custom idle, then idle is restarted
-        -- by the Shoot replacement's Stopped callback.
-        stopAnimatorReplacementTracks(animator, { Idle = true, Shoot = true })
-    elseif incomingSlot == "Reload" or incomingSlot == "Reload Empty" then
-        -- Reload stops ALL animations: every replacement track and every
+    if incomingSlot == "Shoot" or incomingSlot == "Reload" or incomingSlot == "Reload Empty" then
+        -- Shoot and Reload stop ALL animations: every replacement track and every
         -- native track on this Animator (except the incoming source track,
         -- which the handler stops itself once the replacement is playing).
         stopAnimatorReplacementTracks(animator)
@@ -62681,7 +62677,20 @@ local function getWeaponSlotReplacement(weaponName, wantedSlot)
     return uniqueId, uniqueSpeed
 end
 
+-- A weapon counts as equipped only while its viewmodel (this Animator) is
+-- inside workspace.ViewModels.FirstPerson and resolves to a known weapon.
+-- When it is not equipped, none of the animation edits are applied.
+local function isWeaponEquipped(animator, weaponName)
+    if not weaponName or not animator or not animator.Parent then return false end
+    local viewModels = workspace:FindFirstChild("ViewModels")
+    local firstPerson = viewModels and viewModels:FindFirstChild("FirstPerson")
+    if not firstPerson then return false end
+    return animator == firstPerson or animator:IsDescendantOf(firstPerson)
+end
+
 local function playIdleReplacementIfClear(animator, weaponName, priority)
+    -- Never restart idle for a weapon that is no longer equipped.
+    if not isWeaponEquipped(animator, weaponName) then return end
     local idleId, idleSpeed = getWeaponSlotReplacement(weaponName, "Idle")
     if not idleId then return end
     idleSpeed = math.clamp(tonumber(idleSpeed) or 1, 0.1, 5)
@@ -62792,6 +62801,9 @@ local function watchWeaponAnimator(animator, firstPerson)
         local sourceAnimation = track.Animation
         if not sourceAnimation then return end
         local weaponName, skinName, soundViewModel, skinDisplayName = getWeaponNameForAnimator(animator, firstPerson)
+        -- Only edit animations while this weapon is equipped; otherwise
+        -- leave the game's animation completely untouched.
+        if not isWeaponEquipped(animator, weaponName) then return end
         local replacementId, replacementSlot, configuredAnimationSpeed =
             getWeaponAnimationReplacement(weaponName, sourceAnimation.AnimationId)
         if not replacementId then return end
