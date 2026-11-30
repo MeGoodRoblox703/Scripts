@@ -62351,9 +62351,32 @@ local function stopConflictingReplacementTracks(animator, incomingSlot, incoming
     elseif incomingSlot == "Equip" then
         stopAnimatorReplacementTracks(animator)
     elseif incomingSlot == "Idle" then
-        -- Idle only stops Shoot / Reload / Reload Empty / Inspect, then plays.
-        -- Everything else (Equip, Sprint, native tracks) is left alone.
-        stopAnimatorReplacementTracks(animator, IDLE_STOPS_SLOTS)
+        -- If another animation is already playing when Idle arrives (for
+        -- example Sprint), let Idle yield to it. Do not sweep/stop the
+        -- Animator's tracks in that case.
+        local hasPreviousAnimation = false
+        local ok, playingTracks = pcall(function()
+            return animator:GetPlayingAnimationTracks()
+        end)
+
+        if ok and type(playingTracks) == "table" then
+            for _, playingTrack in ipairs(playingTracks) do
+                if playingTrack ~= incomingTrack then
+                    local playing = false
+                    pcall(function() playing = playingTrack.IsPlaying end)
+                    if playing then
+                        hasPreviousAnimation = true
+                        break
+                    end
+                end
+            end
+        end
+
+        if not hasPreviousAnimation then
+            -- Idle starting on its own keeps the original stop-all behavior.
+            stopAnimatorReplacementTracks(animator)
+            stopAllPlayingAnimationTracks(animator, incomingTrack)
+        end
     elseif incomingSlot == "Sprint" then
         stopAnimatorReplacementTracks(animator, { Idle = true })
     elseif incomingSlot == "Inspect" then
@@ -62735,30 +62758,13 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
         end
     end
 
-    -- Same for native (non-replacement) animations: if any other animation
-    -- above Idle priority is still playing, do nothing and change nothing.
-    local okTracks, playingTracks = pcall(function()
-        return animator:GetPlayingAnimationTracks()
-    end)
-    if okTracks and type(playingTracks) == "table" then
-        for _, playingTrack in ipairs(playingTracks) do
-            local higher = false
-            pcall(function()
-                higher = playingTrack.Priority.Value > Enum.AnimationPriority.Idle.Value
-            end)
-            if higher then return end
-        end
-    end
-
     local ok, idleTrack = pcall(function()
         return animator:LoadAnimation(getReplacementAnimation(idleId))
     end)
     if not ok or not idleTrack then return end
 
     allowedReplacementTracks[idleTrack] = true
-    -- Always Idle priority (never the finished action's priority) so the
-    -- restarted idle can never visually cover another animation.
-    idleTrack.Priority = Enum.AnimationPriority.Idle
+    idleTrack.Priority = priority or Enum.AnimationPriority.Idle
     idleTrack.Looped = true
     local sourceKey = "__auto_idle"
     if not activeReplacementTracks[animator] then activeReplacementTracks[animator] = {} end
@@ -62966,7 +62972,7 @@ local function watchWeaponAnimator(animator, firstPerson)
             -- active, it does nothing.
             if replacementSlot == "Equip" or replacementSlot == "Shoot"
                 or replacementSlot == "Sprint" or replacementSlot == "Reload"
-                or replacementSlot == "Reload Empty" or replacementSlot == "Inspect" then
+                or replacementSlot == "Reload Empty" then
                 task.defer(function()
                     -- Wait one scheduler turn for the stopped track to be
                     -- removed from the active tracks.
