@@ -62726,19 +62726,10 @@ local function playIdleReplacementIfClear(animator, weaponName, priority, root)
         end
     end
 
-    -- Restart must not override anything: if any other replacement
-    -- animation is still playing, do nothing and change nothing.
-    local active = activeReplacementTracks[animator]
-    if active then
-        for _, record in pairs(active) do
-            local otherTrack = type(record) == "table" and record.Track or record
-            if otherTrack then
-                local playing = false
-                pcall(function() playing = otherTrack.IsPlaying end)
-                if playing then return end
-            end
-        end
-    end
+    -- Idle stops every other animation (replacement and native) before
+    -- starting, same as when the game triggers the idle.
+    stopAnimatorReplacementTracks(animator)
+    stopAllPlayingAnimationTracks(animator)
 
     local ok, idleTrack = pcall(function()
         return animator:LoadAnimation(getReplacementAnimation(idleId))
