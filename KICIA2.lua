@@ -62958,10 +62958,34 @@ task.spawn(function()
         if firstPerson then
             local function inspectFirstPersonAnimator(animator)
                 if not hasConfiguredSkinModel then
-                    -- No matching skin-named Model is present: stop every
-                    -- currently playing track, including custom replacements.
-                    stopAnimatorReplacementTracks(animator)
-                    stopAllPlayingAnimationTracks(animator)
+                    -- Resolve this Animator's own weapon model. Only suppress
+                    -- animations for a weapon that has a configured modified
+                    -- skin animation entry; leave unrelated guns untouched.
+                    local weaponName, skinName = getWeaponNameForAnimator(animator, firstPerson)
+                    local weaponSkins = weaponName and skinVisualOverrides[weaponName]
+                    local hasConfiguredModifiedSkin = false
+                    if weaponSkins and skinName == nil then
+                        for _, entry in pairs(weaponSkins) do
+                            if type(entry) == "table" and type(entry.ModelAnimations) == "table" then
+                                for _, pair in ipairs(entry.ModelAnimations) do
+                                    if type(pair) == "table"
+                                        and normalizeModelAnimationId(pair.OriginalId)
+                                        and normalizeModelAnimationId(pair.ReplacementId) then
+                                        hasConfiguredModifiedSkin = true
+                                        break
+                                    end
+                                end
+                            end
+                            if hasConfiguredModifiedSkin then break end
+                        end
+                    end
+
+                    if hasConfiguredModifiedSkin then
+                        -- Stop only this modified-skin gun's tracks, including
+                        -- custom replacement tracks, not every FirstPerson gun.
+                        stopAnimatorReplacementTracks(animator)
+                        stopAllPlayingAnimationTracks(animator)
+                    end
                 end
                 watchWeaponAnimator(animator, firstPerson)
             end
