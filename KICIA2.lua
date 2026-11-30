@@ -62346,7 +62346,13 @@ local function stopConflictingReplacementTracks(animator, incomingSlot, incoming
         -- Shoot takes over from the custom idle, then idle is restarted
         -- by the Shoot replacement's Stopped callback.
         stopAnimatorReplacementTracks(animator, { Idle = true, Shoot = true })
-    elseif incomingSlot == "Equip" or incomingSlot == "Reload" or incomingSlot == "Reload Empty" then
+    elseif incomingSlot == "Reload" or incomingSlot == "Reload Empty" then
+        -- Reload stops ALL animations: every replacement track and every
+        -- native track on this Animator (except the incoming source track,
+        -- which the handler stops itself once the replacement is playing).
+        stopAnimatorReplacementTracks(animator)
+        stopAllPlayingAnimationTracks(animator, incomingTrack)
+    elseif incomingSlot == "Equip" then
         stopAnimatorReplacementTracks(animator)
     elseif incomingSlot == "Idle" then
         -- Idle only stops Shoot / Reload / Reload Empty / Inspect, then plays.
