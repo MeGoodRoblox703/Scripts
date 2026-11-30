@@ -50241,11 +50241,70 @@ _trove = v115.new("item_modifiers.MotionDisabler"),
 _playerContext = arg,
 _disabled = v86[153],
 _disabledItemSet = {},
+_automaticSprintItem = nil,
+_automaticSprintOriginalValue = nil,
+_automaticSprintOverrideActive = false,
 }
 
 setmetatable(tbl19, index2)
+local registry = tbl17.cache.AutomaticSprintMotionDisablers
+if registry == nil then
+registry = setmetatable({}, { __mode = "k" })
+tbl17.cache.AutomaticSprintMotionDisablers = registry
+end
+registry[tbl19] = true
 tbl19:_Initialize()
 return tbl19
+end
+
+-- Separate from the global Remove Weapon Motion option: this changes only
+-- the equipped item's procedural sprint spring and restores it on unequip.
+index2.SetAutomaticSprintingDisabled = function(arg, disabled, expectedEquippedItem)
+local fighterState = arg._fighterState
+local equippedItem = fighterState and fighterState:GetEquippedItem() or nil
+-- The skin detector passes the exact equipped item it matched. If the item
+-- changed between detection and application, do not touch the new weapon.
+if expectedEquippedItem ~= nil and equippedItem ~= expectedEquippedItem then
+    disabled = false
+end
+local previousItem = arg._automaticSprintItem
+
+if previousItem ~= equippedItem then
+if previousItem ~= nil then
+local previousViewModel = v102(previousItem, "ViewModel")
+local previousSpring = previousViewModel and v102(previousViewModel, "_sprinting_spring")
+if previousSpring ~= nil then
+v103(previousSpring, "Value", arg._automaticSprintOriginalValue)
+end
+end
+arg._automaticSprintItem = equippedItem
+arg._automaticSprintOriginalValue = nil
+arg._automaticSprintOverrideActive = false
+end
+
+if not disabled or equippedItem == nil then
+if equippedItem ~= nil and arg._automaticSprintItem == equippedItem
+    and arg._automaticSprintOverrideActive then
+local viewModel = v102(equippedItem, "ViewModel")
+local sprintSpring = viewModel and v102(viewModel, "_sprinting_spring")
+if sprintSpring ~= nil then
+v103(sprintSpring, "Value", arg._automaticSprintOriginalValue)
+end
+arg._automaticSprintOriginalValue = nil
+arg._automaticSprintOverrideActive = false
+end
+return
+end
+
+local viewModel = v102(equippedItem, "ViewModel")
+local sprintSpring = viewModel and v102(viewModel, "_sprinting_spring")
+if sprintSpring ~= nil then
+if not arg._automaticSprintOverrideActive then
+arg._automaticSprintOriginalValue = v102(sprintSpring, "Value")
+arg._automaticSprintOverrideActive = true
+end
+v103(sprintSpring, "Value", 0)
+end
 end
 
 index2.SetMotionDisabled = function(arg, disabled)
@@ -50319,6 +50378,9 @@ end
 
 index2.Destroy = function(arg)
 arg:_RevertItemMotion()
+arg:SetAutomaticSprintingDisabled(false)
+local registry = tbl17.cache.AutomaticSprintMotionDisablers
+if registry then registry[arg] = nil end
 arg._trove:Destroy()
 end
 
@@ -59941,6 +60003,7 @@ local function saveSkinVisualOverrides()
                                     Slot = type(pair.Slot) == "string" and pair.Slot or "",
                                     OriginalId = pair.OriginalId,
                                     ReplacementId = pair.ReplacementId,
+                                    Speed = math.clamp(tonumber(pair.Speed) or 1, 0.1, 5),
                                 })
                             end
                         end
@@ -60018,6 +60081,7 @@ local function loadSkinVisualOverrides()
                                     Slot = type(pair.Slot) == "string" and pair.Slot or "",
                                     OriginalId = pair.OriginalId,
                                     ReplacementId = pair.ReplacementId,
+                                    Speed = math.clamp(tonumber(pair.Speed) or 1, 0.1, 5),
                                 })
                             end
                         end
@@ -60401,6 +60465,44 @@ local skinModelAnimationHeading = skinEditSection:AddLabel({
 -- Each slot has one original asset ID and one replacement asset ID.
 local skinModelAnimationRows = {}
 local skinEditStatus
+
+-- Standalone first-person mesh replacement editor. Each original ID maps to
+-- one replacement ID and is applied to every matching mesh under
+-- workspace.ViewModels.FirstPerson.
+local meshReplaceHeading = skinEditSection:AddLabel({
+    Label = "FIRST-PERSON + WORKSPACE SKIN MESH REPLACER - replace every matching mesh ID",
+    TextColor = Color3.fromRGB(105, 190, 255),
+})
+local meshOriginalIdBox = skinEditSection:AddTextBox({
+    Label = "Original Mesh Asset ID",
+    Placeholder = "Original mesh ID (or rbxassetid://...)",
+})
+local meshReplacementIdBox = skinEditSection:AddTextBox({
+    Label = "Replacement Mesh Asset ID",
+    Placeholder = "Replacement mesh ID (or rbxassetid://...)",
+})
+local meshInputRows = {
+    { Original = meshOriginalIdBox, Replacement = meshReplacementIdBox },
+}
+local meshAddInputRowButton = skinEditSection:AddButton({
+    Label = "+ Add Another Mesh ID Pair",
+})
+local meshAddPairButton = skinEditSection:AddButton({
+    Label = "Add All Entered Mesh Replacements",
+    Variant = "primary",
+})
+local meshApplyAllButton = skinEditSection:AddButton({
+    Label = "Reapply All Mesh Replacements",
+})
+local meshClearAllButton = skinEditSection:AddButton({
+    Label = "Clear All Mesh Replacements",
+    Confirm = true,
+})
+local meshReplaceStatus = skinEditSection:AddLabel({
+    Label = "No mesh replacements loaded.",
+    TextColor = Color3.fromRGB(105, 190, 255),
+})
+local meshReplacementRows = {}
 local skinAnimationPresetSlots = {
     "Equip",
     "Idle",
@@ -60411,18 +60513,24 @@ local skinAnimationPresetSlots = {
     "Reload Empty",
 }
 for _, slotName in ipairs(skinAnimationPresetSlots) do
+    local slotDisplayName = slotName == "Sprint" and "Run / Sprint" or slotName
     local originalBox = skinEditSection:AddTextBox({
-        Label = slotName .. " - Original Animation ID",
+        Label = slotDisplayName .. " - Original Animation ID",
         Placeholder = "Original " .. string.lower(slotName) .. " animation asset ID",
     })
     local replacementBox = skinEditSection:AddTextBox({
-        Label = slotName .. " - Replacement Animation ID",
+        Label = slotDisplayName .. " - Replacement Animation ID",
         Placeholder = "Replacement " .. string.lower(slotName) .. " animation asset ID",
+    })
+    local speedBox = skinEditSection:AddTextBox({
+        Label = slotDisplayName .. " - Playback Speed (0.1 - 5)",
+        Placeholder = "1 = normal, 0.5 = half speed, 2 = double speed",
     })
     table.insert(skinModelAnimationRows, {
         Slot = slotName,
         Original = originalBox,
         Replacement = replacementBox,
+        Speed = speedBox,
     })
 end
 
@@ -60698,11 +60806,17 @@ local function applyCurrentSkinEdit()
     for rowIndex, row in ipairs(skinModelAnimationRows) do
         local originalRaw = tostring(row.Original.Value or ""):match("^%s*(.-)%s*$")
         local replacementRaw = tostring(row.Replacement.Value or ""):match("^%s*(.-)%s*$")
+        local rawSlotSpeed = tostring(row.Speed and row.Speed.Value or "1"):match("^%s*(.-)%s*$")
         if originalRaw ~= "" or replacementRaw ~= "" then
             local originalId = normalizeSkinImage(originalRaw)
             local replacementId = normalizeSkinImage(replacementRaw)
+            local slotSpeed = tonumber(rawSlotSpeed) or 1
             if not originalId or not replacementId then
                 skinEditStatus:SetLabel(row.Slot .. " needs valid numeric original AND replacement animation asset IDs.")
+                return
+            end
+            if slotSpeed < 0.1 or slotSpeed > 5 then
+                skinEditStatus:SetLabel(row.Slot .. " speed must be between 0.1 and 5.")
                 return
             end
             if seenOriginalAnimations[originalId] then
@@ -60715,7 +60829,12 @@ local function applyCurrentSkinEdit()
             end
             seenOriginalAnimations[originalId] = true
             seenReplacementAnimations[replacementId] = true
-            table.insert(modelAnimations, { Slot = row.Slot, OriginalId = originalId, ReplacementId = replacementId })
+            table.insert(modelAnimations, {
+                Slot = row.Slot,
+                OriginalId = originalId,
+                ReplacementId = replacementId,
+                Speed = slotSpeed,
+            })
         end
     end
 
@@ -61176,6 +61295,696 @@ local function normalizeModelAnimationId(value)
     return digits and ("rbxassetid://" .. digits) or nil
 end
 
+-- First-person mesh replacer -------------------------------------------------
+-- Intentionally scans only workspace.ViewModels.FirstPerson, including all
+-- descendants, so third-person characters/world meshes remain untouched.
+local meshReplacementSavePath = "kiciahook/rivals_v3/cosmetics/states/mesh_replacements.json"
+local meshReplacementPairs = getgenv().KiciaFirstPersonMeshReplacements
+if type(meshReplacementPairs) ~= "table" then
+    meshReplacementPairs = {}
+    getgenv().KiciaFirstPersonMeshReplacements = meshReplacementPairs
+end
+
+local function normalizeMeshAssetId(value)
+    value = tostring(value or ""):match("^%s*(.-)%s*$")
+    if value == "" then return nil end
+    local digits = value:match("rbxassetid://(%d+)")
+        or value:match("[?&]id=(%d+)")
+        or value:match("^(%d+)$")
+    return digits and ("rbxassetid://" .. digits) or nil
+end
+
+local function ensureMeshReplacementFolder()
+    local makefolder = K.fn("makefolder")
+    local isfolder = K.fn("isfolder")
+    if not makefolder then return false end
+    for _, folder in ipairs({
+        "kiciahook", "kiciahook/rivals_v3",
+        "kiciahook/rivals_v3/cosmetics",
+        "kiciahook/rivals_v3/cosmetics/states",
+    }) do
+        local exists = false
+        if isfolder then pcall(function() exists = isfolder(folder) end) end
+        if not exists then pcall(makefolder, folder) end
+    end
+    return true
+end
+
+local function saveMeshReplacementPairs()
+    local writefile = K.fn("writefile")
+    if not writefile then return false, "writefile is unavailable." end
+    ensureMeshReplacementFolder()
+    local okEncode, encoded = pcall(function()
+        return _HttpService:JSONEncode(meshReplacementPairs)
+    end)
+    if not okEncode then return false, "Could not encode mesh replacement list." end
+    local okWrite, err = pcall(writefile, meshReplacementSavePath, encoded)
+    if not okWrite then return false, tostring(err) end
+    return true
+end
+
+local function loadMeshReplacementPairs()
+    local readfile, isfile = K.fn("readfile"), K.fn("isfile")
+    if not readfile or not isfile then return end
+    local exists = false
+    if not pcall(function() exists = isfile(meshReplacementSavePath) end) or not exists then
+        return
+    end
+    local okRead, contents = pcall(readfile, meshReplacementSavePath)
+    if not okRead or type(contents) ~= "string" then return end
+    local okDecode, decoded = pcall(function() return _HttpService:JSONDecode(contents) end)
+    if not okDecode or type(decoded) ~= "table" then return end
+
+    local cleaned = {}
+    for _, pair in ipairs(decoded) do
+        if type(pair) == "table" then
+            local originalId = normalizeMeshAssetId(pair.OriginalId)
+            local replacementId = normalizeMeshAssetId(pair.ReplacementId)
+            if originalId and replacementId and originalId ~= replacementId then
+                cleaned[#cleaned + 1] = {
+                    OriginalId = originalId,
+                    ReplacementId = replacementId,
+                }
+            end
+        end
+    end
+    meshReplacementPairs = cleaned
+    getgenv().KiciaFirstPersonMeshReplacements = meshReplacementPairs
+end
+
+local function getFirstPersonMeshRoot()
+    local viewModels = workspace:FindFirstChild("ViewModels")
+    return viewModels and viewModels:FindFirstChild("FirstPerson") or nil
+end
+
+-- Also find skin models that the game places directly (or indirectly) in
+-- Workspace. Skin names come from the skin editor's real names and display
+-- names, so renamed skins are supported too. Matching is case-insensitive
+-- and ignores spaces/punctuation, but only models with a known skin name are
+-- added; this avoids scanning unrelated world geometry.
+local function normalizeSkinMeshName(value)
+    return tostring(value or ""):lower():gsub("[^%w]", "")
+end
+
+local function getMeshReplacementRoots()
+    local roots, seen, wantedNames = {}, {}, {}
+    local function addRoot(root)
+        if root and not seen[root] then
+            seen[root] = true
+            roots[#roots + 1] = root
+        end
+    end
+
+    addRoot(getFirstPersonMeshRoot())
+
+    for _, skins in pairs(skinVisualOverrides) do
+        if type(skins) == "table" then
+            for realName, override in pairs(skins) do
+                if type(realName) == "string" and realName ~= "" then
+                    wantedNames[normalizeSkinMeshName(realName)] = true
+                end
+                if type(override) == "table" and type(override.Name) == "string" and override.Name ~= "" then
+                    wantedNames[normalizeSkinMeshName(override.Name)] = true
+                end
+            end
+        end
+    end
+
+    -- Also register the game's own skin catalog names, not just names that
+    -- have a custom override configured in this editor.
+    pcall(function()
+        local catalog = v117 and v117.Skins
+        if type(catalog) == "table" then
+            for _, skinList in pairs(catalog) do
+                if type(skinList) == "table" then
+                    for key, entry in pairs(skinList) do
+                        if type(key) == "string" and key ~= "" then
+                            wantedNames[normalizeSkinMeshName(key)] = true
+                        end
+                        if type(entry) == "table" and type(entry.Name) == "string" and entry.Name ~= "" then
+                            wantedNames[normalizeSkinMeshName(entry.Name)] = true
+                        elseif type(entry) == "string" and entry ~= "" then
+                            wantedNames[normalizeSkinMeshName(entry)] = true
+                        end
+                    end
+                end
+            end
+        end
+    end)
+
+    if next(wantedNames) ~= nil then
+        for _, object in ipairs(workspace:GetDescendants()) do
+            if object:IsA("Model") then
+                local normalizedName = normalizeSkinMeshName(object.Name)
+                if normalizedName ~= "" and wantedNames[normalizedName] then
+                    addRoot(object)
+                end
+            end
+        end
+    end
+
+    return roots
+end
+
+local function applyMeshReplacementToObject(object, replacementMap)
+    if not object or not object.Parent then return false end
+
+    if object:IsA("SpecialMesh") then
+        local currentId
+        pcall(function() currentId = normalizeMeshAssetId(object.MeshId) end)
+        local replacementId = currentId and replacementMap[currentId]
+        if replacementId then
+            local ok = pcall(function() object.MeshId = replacementId end)
+            return ok
+        end
+    elseif object:IsA("MeshPart") then
+        local currentId
+        pcall(function() currentId = normalizeMeshAssetId(object.MeshId) end)
+        local replacementId = currentId and replacementMap[currentId]
+        if replacementId then
+            -- MeshPart.MeshId is protected/read-only in some Roblox builds.
+            -- Attempt the normal property write safely; SpecialMesh meshes
+            -- and any writable MeshPart IDs are still replaced.
+            local ok = pcall(function() object.MeshId = replacementId end)
+            if not ok then
+                local sethiddenproperty = K.fn("sethiddenproperty")
+                if sethiddenproperty then
+                    ok = pcall(sethiddenproperty, object, "MeshId", replacementId)
+                end
+            end
+            return ok == true
+        end
+    end
+    return false
+end
+
+local function applyAllFirstPersonMeshReplacements()
+    local roots = getMeshReplacementRoots()
+    if #roots == 0 then
+        return 0, 0, "No first-person viewmodel or matching skin model was found in Workspace."
+    end
+
+    local replacementMap = {}
+    for _, pair in ipairs(meshReplacementPairs) do
+        if type(pair) == "table" then
+            local originalId = normalizeMeshAssetId(pair.OriginalId)
+            local replacementId = normalizeMeshAssetId(pair.ReplacementId)
+            if originalId and replacementId then
+                replacementMap[originalId] = replacementId
+            end
+        end
+    end
+
+    local matched, replaced = 0, 0
+    local scanned = {}
+    for _, root in ipairs(roots) do
+        -- Include the root itself if it is a mesh-bearing instance, as well as
+        -- every descendant. A set prevents double-counting overlapping roots.
+        local objects = { root }
+        for _, descendant in ipairs(root:GetDescendants()) do
+            objects[#objects + 1] = descendant
+        end
+        for _, object in ipairs(objects) do
+            if not scanned[object] then
+                scanned[object] = true
+                local meshId
+                if object:IsA("SpecialMesh") then
+                    pcall(function() meshId = normalizeMeshAssetId(object.MeshId) end)
+                elseif object:IsA("MeshPart") then
+                    pcall(function() meshId = normalizeMeshAssetId(object.MeshId) end)
+                end
+                if meshId and replacementMap[meshId] then
+                    matched = matched + 1
+                    if applyMeshReplacementToObject(object, replacementMap) then
+                        replaced = replaced + 1
+                    end
+                end
+            end
+        end
+    end
+    return matched, replaced
+end
+
+local function refreshMeshReplacementRows()
+    for _, row in ipairs(meshReplacementRows) do
+        pcall(function() row.Label:SetVisible(false) end)
+        pcall(function() row.Remove:SetVisible(false) end)
+    end
+    table.clear(meshReplacementRows)
+
+    for index, pair in ipairs(meshReplacementPairs) do
+        local pairReference = pair
+        local rowLabel = skinEditSection:AddLabel({
+            Label = string.format("%d. %s  →  %s", index, pair.OriginalId, pair.ReplacementId),
+        })
+        local row = { Label = rowLabel }
+        row.Remove = skinEditSection:AddButton({ Label = "Remove Mesh Pair " .. index })
+        row.Remove:OnClick(function()
+            for pairIndex, existingPair in ipairs(meshReplacementPairs) do
+                if existingPair == pairReference then
+                    table.remove(meshReplacementPairs, pairIndex)
+                    break
+                end
+            end
+            saveMeshReplacementPairs()
+            refreshMeshReplacementRows()
+            local matched, replaced, message = applyAllFirstPersonMeshReplacements()
+            meshReplaceStatus:SetLabel(string.format(
+                "Removed pair. Current scan: %d matched, %d replaced. %s",
+                matched, replaced, message or ""
+            ))
+        end)
+        table.insert(meshReplacementRows, row)
+    end
+
+    if #meshReplacementPairs == 0 then
+        meshReplaceStatus:SetLabel("No mesh replacements configured.")
+    end
+end
+
+loadMeshReplacementPairs()
+
+local function addMeshInputRow()
+    local rowNumber = #meshInputRows + 1
+    local originalBox = skinEditSection:AddTextBox({
+        Label = "Original Mesh Asset ID " .. rowNumber,
+        Placeholder = "Original mesh ID (or rbxassetid://...)",
+    })
+    local replacementBox = skinEditSection:AddTextBox({
+        Label = "Replacement Mesh Asset ID " .. rowNumber,
+        Placeholder = "Replacement mesh ID (or rbxassetid://...)",
+    })
+    table.insert(meshInputRows, {
+        Original = originalBox,
+        Replacement = replacementBox,
+    })
+end
+
+meshAddInputRowButton:OnClick(function()
+    addMeshInputRow()
+    meshReplaceStatus:SetLabel(
+        "Added another input pair. Fill in as many as needed, then click Add All Entered Mesh Replacements."
+    )
+end)
+
+meshAddPairButton:OnClick(function()
+    local added, updated, invalid = 0, 0, 0
+
+    for _, inputRow in ipairs(meshInputRows) do
+        local originalRaw = tostring(inputRow.Original.Value or ""):match("^%s*(.-)%s*$")
+        local replacementRaw = tostring(inputRow.Replacement.Value or ""):match("^%s*(.-)%s*$")
+
+        if originalRaw ~= "" or replacementRaw ~= "" then
+            local originalId = normalizeMeshAssetId(originalRaw)
+            local replacementId = normalizeMeshAssetId(replacementRaw)
+
+            if not originalId or not replacementId or originalId == replacementId then
+                invalid = invalid + 1
+            else
+                local found = false
+                for _, pair in ipairs(meshReplacementPairs) do
+                    if pair.OriginalId == originalId then
+                        pair.ReplacementId = replacementId
+                        found = true
+                        updated = updated + 1
+                        break
+                    end
+                end
+
+                if not found then
+                    table.insert(meshReplacementPairs, {
+                        OriginalId = originalId,
+                        ReplacementId = replacementId,
+                    })
+                    added = added + 1
+                end
+            end
+        end
+    end
+
+    if added == 0 and updated == 0 then
+        meshReplaceStatus:SetLabel(
+            invalid > 0 and ("No valid pairs added. " .. invalid .. " row(s) need valid, different IDs.")
+            or "Enter at least one original/replacement ID pair."
+        )
+        return
+    end
+
+    local saved, saveError = saveMeshReplacementPairs()
+    refreshMeshReplacementRows()
+    local matched, replaced, message = applyAllFirstPersonMeshReplacements()
+    meshReplaceStatus:SetLabel(string.format(
+        "Saved %d new pair(s), updated %d pair(s), %d invalid row(s). Scan: %d matched, %d replaced. %s",
+        added, updated, invalid, matched, replaced,
+        saved and (message or "") or tostring(saveError or "")
+    ))
+end)
+
+meshApplyAllButton:OnClick(function()
+    local matched, replaced, message = applyAllFirstPersonMeshReplacements()
+    meshReplaceStatus:SetLabel(string.format(
+        "Mesh scan complete: %d matching mesh(es), %d replaced. %s",
+        matched, replaced, message or ""
+    ))
+end)
+
+meshClearAllButton:OnClick(function()
+    table.clear(meshReplacementPairs)
+    getgenv().KiciaFirstPersonMeshReplacements = meshReplacementPairs
+    local saved, saveError = saveMeshReplacementPairs()
+    refreshMeshReplacementRows()
+    meshReplaceStatus:SetLabel(saved and "Cleared all mesh replacement pairs." or
+        ("Cleared for this session; save failed: " .. tostring(saveError)))
+end)
+
+refreshMeshReplacementRows()
+
+-- Re-scan as first-person viewmodels or named skin models stream in/change.
+-- Skin model roots are limited to names registered in the skin editor.
+task.spawn(function()
+    while true do
+        if #meshReplacementPairs > 0 then
+            local roots = getMeshReplacementRoots()
+            if #roots > 0 then
+                applyAllFirstPersonMeshReplacements()
+            end
+        end
+        task.wait(0.35)
+    end
+end)
+
+-- Effect texture replacer ----------------------------------------------------
+-- Uses the same roots as the mesh replacer: the live first-person viewmodel
+-- plus Workspace models whose names match the game's skin catalog/overrides.
+-- Each rule selects an effect class and maps its original Texture ID to a new
+-- Texture ID. Supported texture-bearing effect classes are listed in the UI.
+local effectReplacementSavePath = "kiciahook/rivals_v3/cosmetics/states/effect_replacements.json"
+local effectReplacementPairs = getgenv().KiciaEffectTextureReplacements
+if type(effectReplacementPairs) ~= "table" then
+    effectReplacementPairs = {}
+    getgenv().KiciaEffectTextureReplacements = effectReplacementPairs
+end
+
+local effectClassOptions = {
+    "ParticleEmitter",
+    "Trail",
+    "Beam",
+    "Smoke",
+    "Sparkles",
+}
+local effectReplaceHeading = skinEditSection:AddLabel({
+    Label = "EFFECT TEXTURE REPLACER - choose an effect class and replace matching texture IDs",
+    TextColor = Color3.fromRGB(105, 190, 255),
+})
+local effectInputRows = {}
+local effectReplacementRows = {}
+local effectReplaceStatus
+
+local function ensureEffectReplacementFolder()
+    local makefolder = K.fn("makefolder")
+    local isfolder = K.fn("isfolder")
+    if not makefolder then return false end
+    for _, folder in ipairs({
+        "kiciahook", "kiciahook/rivals_v3",
+        "kiciahook/rivals_v3/cosmetics",
+        "kiciahook/rivals_v3/cosmetics/states",
+    }) do
+        local exists = false
+        if isfolder then pcall(function() exists = isfolder(folder) end) end
+        if not exists then pcall(makefolder, folder) end
+    end
+    return true
+end
+
+local function saveEffectReplacementPairs()
+    local writefile = K.fn("writefile")
+    if not writefile then return false, "writefile is unavailable." end
+    ensureEffectReplacementFolder()
+    local okEncode, encoded = pcall(function()
+        return _HttpService:JSONEncode(effectReplacementPairs)
+    end)
+    if not okEncode then return false, "Could not encode effect replacement list." end
+    local okWrite, err = pcall(writefile, effectReplacementSavePath, encoded)
+    if not okWrite then return false, tostring(err) end
+    return true
+end
+
+local function loadEffectReplacementPairs()
+    local readfile, isfile = K.fn("readfile"), K.fn("isfile")
+    if not readfile or not isfile then return end
+    local exists = false
+    if not pcall(function() exists = isfile(effectReplacementSavePath) end) or not exists then
+        return
+    end
+    local okRead, contents = pcall(readfile, effectReplacementSavePath)
+    if not okRead or type(contents) ~= "string" then return end
+    local okDecode, decoded = pcall(function() return _HttpService:JSONDecode(contents) end)
+    if not okDecode or type(decoded) ~= "table" then return end
+
+    local allowed = {}
+    for _, className in ipairs(effectClassOptions) do allowed[className] = true end
+    local cleaned = {}
+    for _, pair in ipairs(decoded) do
+        if type(pair) == "table" and allowed[pair.ClassName] then
+            local originalId = normalizeMeshAssetId(pair.OriginalId)
+            local replacementId = normalizeMeshAssetId(pair.ReplacementId)
+            if originalId and replacementId and originalId ~= replacementId then
+                cleaned[#cleaned + 1] = {
+                    ClassName = pair.ClassName,
+                    OriginalId = originalId,
+                    ReplacementId = replacementId,
+                }
+            end
+        end
+    end
+    effectReplacementPairs = cleaned
+    getgenv().KiciaEffectTextureReplacements = effectReplacementPairs
+end
+
+local function makeEffectInputRow(rowNumber)
+    local classDropdown = skinEditSection:AddDropdown({
+        Label = "Effect Type " .. rowNumber,
+        Options = effectClassOptions,
+    })
+    local originalBox = skinEditSection:AddTextBox({
+        Label = "Original Effect Texture ID " .. rowNumber,
+        Placeholder = "Original texture ID (or rbxassetid://...)",
+    })
+    local replacementBox = skinEditSection:AddTextBox({
+        Label = "Replacement Effect Texture ID " .. rowNumber,
+        Placeholder = "Replacement texture ID (or rbxassetid://...)",
+    })
+    return { Class = classDropdown, Original = originalBox, Replacement = replacementBox }
+end
+
+effectInputRows[1] = makeEffectInputRow(1)
+local effectAddInputRowButton = skinEditSection:AddButton({
+    Label = "+ Add Another Effect Replacement",
+})
+local effectAddPairButton = skinEditSection:AddButton({
+    Label = "Add All Entered Effect Replacements",
+    Variant = "primary",
+})
+local effectApplyAllButton = skinEditSection:AddButton({
+    Label = "Reapply All Effect Replacements",
+})
+local effectClearAllButton = skinEditSection:AddButton({
+    Label = "Clear All Effect Replacements",
+    Confirm = true,
+})
+effectReplaceStatus = skinEditSection:AddLabel({
+    Label = "No effect replacements loaded.",
+    TextColor = Color3.fromRGB(105, 190, 255),
+})
+
+local function applyEffectReplacementToObject(object, replacementMap)
+    if not object or not object.Parent then return false end
+    local className = object.ClassName
+    local classMap = replacementMap[className]
+    if not classMap then return false end
+    local currentId
+    local okRead = pcall(function()
+        currentId = normalizeMeshAssetId(object.Texture)
+    end)
+    if not okRead or not currentId then return false end
+    local replacementId = classMap[currentId]
+    if not replacementId then return false end
+    return pcall(function() object.Texture = replacementId end)
+end
+
+local function applyAllEffectReplacements()
+    local roots = getMeshReplacementRoots()
+    if #roots == 0 then
+        return 0, 0, "No first-person viewmodel or matching skin model was found in Workspace."
+    end
+
+    local replacementMap = {}
+    for _, pair in ipairs(effectReplacementPairs) do
+        if type(pair) == "table" then
+            local className = pair.ClassName
+            local originalId = normalizeMeshAssetId(pair.OriginalId)
+            local replacementId = normalizeMeshAssetId(pair.ReplacementId)
+            if table.find(effectClassOptions, className) and originalId and replacementId then
+                replacementMap[className] = replacementMap[className] or {}
+                replacementMap[className][originalId] = replacementId
+            end
+        end
+    end
+
+    local matched, replaced = 0, 0
+    local scanned = {}
+    for _, root in ipairs(roots) do
+        local objects = { root }
+        for _, descendant in ipairs(root:GetDescendants()) do
+            objects[#objects + 1] = descendant
+        end
+        for _, object in ipairs(objects) do
+            if not scanned[object] then
+                scanned[object] = true
+                local classMap = replacementMap[object.ClassName]
+                if classMap then
+                    local currentId
+                    pcall(function() currentId = normalizeMeshAssetId(object.Texture) end)
+                    if currentId and classMap[currentId] then
+                        matched = matched + 1
+                        if applyEffectReplacementToObject(object, replacementMap) then
+                            replaced = replaced + 1
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return matched, replaced
+end
+
+local function refreshEffectReplacementRows()
+    for _, row in ipairs(effectReplacementRows) do
+        pcall(function() row.Label:SetVisible(false) end)
+        pcall(function() row.Remove:SetVisible(false) end)
+    end
+    table.clear(effectReplacementRows)
+
+    for index, pair in ipairs(effectReplacementPairs) do
+        local pairReference = pair
+        local rowLabel = skinEditSection:AddLabel({
+            Label = string.format("%d. [%s] %s  →  %s", index, pair.ClassName, pair.OriginalId, pair.ReplacementId),
+        })
+        local row = { Label = rowLabel }
+        row.Remove = skinEditSection:AddButton({ Label = "Remove Effect Pair " .. index })
+        row.Remove:OnClick(function()
+            for pairIndex, existingPair in ipairs(effectReplacementPairs) do
+                if existingPair == pairReference then
+                    table.remove(effectReplacementPairs, pairIndex)
+                    break
+                end
+            end
+            saveEffectReplacementPairs()
+            refreshEffectReplacementRows()
+            local matched, replaced = applyAllEffectReplacements()
+            effectReplaceStatus:SetLabel(string.format(
+                "Removed effect pair. Current scan: %d matched, %d replaced.", matched, replaced
+            ))
+        end)
+        table.insert(effectReplacementRows, row)
+    end
+
+    if #effectReplacementPairs == 0 then
+        effectReplaceStatus:SetLabel("No effect replacements configured.")
+    end
+end
+
+loadEffectReplacementPairs()
+
+effectAddInputRowButton:OnClick(function()
+    effectInputRows[#effectInputRows + 1] = makeEffectInputRow(#effectInputRows + 1)
+    effectReplaceStatus:SetLabel("Added another effect row. Choose its class and enter both texture IDs.")
+end)
+
+effectAddPairButton:OnClick(function()
+    local added, updated, invalid = 0, 0, 0
+    for _, inputRow in ipairs(effectInputRows) do
+        local className = inputRow.Class.Value or "ParticleEmitter"
+        local originalRaw = tostring(inputRow.Original.Value or ""):match("^%s*(.-)%s*$")
+        local replacementRaw = tostring(inputRow.Replacement.Value or ""):match("^%s*(.-)%s*$")
+        if originalRaw ~= "" or replacementRaw ~= "" then
+            local originalId = normalizeMeshAssetId(originalRaw)
+            local replacementId = normalizeMeshAssetId(replacementRaw)
+            if not table.find(effectClassOptions, className)
+                or not originalId or not replacementId or originalId == replacementId then
+                invalid = invalid + 1
+            else
+                local found = false
+                for _, pair in ipairs(effectReplacementPairs) do
+                    if pair.ClassName == className and pair.OriginalId == originalId then
+                        pair.ReplacementId = replacementId
+                        found = true
+                        updated = updated + 1
+                        break
+                    end
+                end
+                if not found then
+                    effectReplacementPairs[#effectReplacementPairs + 1] = {
+                        ClassName = className,
+                        OriginalId = originalId,
+                        ReplacementId = replacementId,
+                    }
+                    added = added + 1
+                end
+            end
+        end
+    end
+
+    if added == 0 and updated == 0 then
+        effectReplaceStatus:SetLabel(
+            invalid > 0 and ("No valid effect pairs added. " .. invalid .. " row(s) need a supported class and two different IDs.")
+            or "Choose an effect type and enter at least one original/replacement texture ID pair."
+        )
+        return
+    end
+
+    local saved, saveError = saveEffectReplacementPairs()
+    refreshEffectReplacementRows()
+    local matched, replaced = applyAllEffectReplacements()
+    effectReplaceStatus:SetLabel(string.format(
+        "Saved %d new effect pair(s), updated %d, %d invalid. Scan: %d matched, %d replaced. %s",
+        added, updated, invalid, matched, replaced,
+        saved and "" or tostring(saveError or "Save failed.")
+    ))
+end)
+
+effectApplyAllButton:OnClick(function()
+    local matched, replaced, message = applyAllEffectReplacements()
+    effectReplaceStatus:SetLabel(string.format(
+        "Effect scan complete: %d matching effect(s), %d replaced. %s",
+        matched, replaced, message or ""
+    ))
+end)
+
+effectClearAllButton:OnClick(function()
+    table.clear(effectReplacementPairs)
+    getgenv().KiciaEffectTextureReplacements = effectReplacementPairs
+    local saved, saveError = saveEffectReplacementPairs()
+    refreshEffectReplacementRows()
+    effectReplaceStatus:SetLabel(saved and "Cleared all effect replacement pairs." or
+        ("Cleared for this session; save failed: " .. tostring(saveError)))
+end)
+
+refreshEffectReplacementRows()
+
+task.spawn(function()
+    while true do
+        if #effectReplacementPairs > 0 then
+            applyAllEffectReplacements()
+        end
+        task.wait(0.35)
+    end
+end)
+
+-- End effect texture replacer ------------------------------------------------
+
+-- End first-person mesh replacer --------------------------------------------
+
 local function normalizeWeaponModelName(value)
     return tostring(value or ""):lower():gsub("[^%w]", "")
 end
@@ -61200,6 +62009,23 @@ local function getAnimationRoots()
     return roots
 end
 
+local function getCurrentFirstPersonViewModel()
+    local viewModels = workspace:FindFirstChild("ViewModels")
+    local firstPerson = viewModels and viewModels:FindFirstChild("FirstPerson")
+    if not firstPerson then
+        return nil
+    end
+
+    -- The live FirstPerson folder should contain the active viewmodel Model.
+    for _, child in ipairs(firstPerson:GetChildren()) do
+        if child:IsA("Model") then
+            return child
+        end
+    end
+
+    return nil
+end
+
 local function getLocalPlayerMovementState()
     local player = game:GetService("Players").LocalPlayer
     local character = player and player.Character
@@ -61221,24 +62047,210 @@ local function getWeaponNameForAnimator(animator, firstPerson)
         if current:IsA("Model") then
             local modelName = normalizeWeaponModelName(current.Name)
             if modelName ~= "" then
+                local bestWeapon, bestSkinKey, bestSkinToken, bestLength = nil, nil, nil, 0
+
+                -- The skin table key is the original skin/model name, while
+                -- entry.Name is the optional displayed skin name. A live
+                -- viewmodel can contain either one in its model name.
+                for weaponName, weaponSkins in pairs(skinVisualOverrides) do
+                    if type(weaponSkins) == "table" then
+                        for skinKey, entry in pairs(weaponSkins) do
+                            local keyName = normalizeWeaponModelName(skinKey)
+                            local displayName = type(entry) == "table"
+                                and type(entry.Name) == "string" and entry.Name ~= ""
+                                and entry.Name or skinKey
+                            local normalizedDisplay = normalizeWeaponModelName(displayName)
+
+                            local matchedLength = 0
+                            local matchedToken = nil
+                            if keyName ~= "" and modelName:find(keyName, 1, true) then
+                                matchedLength = #keyName
+                                matchedToken = tostring(skinKey)
+                            end
+                            if normalizedDisplay ~= "" and modelName:find(normalizedDisplay, 1, true)
+                                and #normalizedDisplay > matchedLength then
+                                matchedLength = #normalizedDisplay
+                                matchedToken = tostring(displayName)
+                            end
+
+                            -- Prefer the most specific skin-name match and
+                            -- return the exact token found in the model name.
+                            if matchedLength > bestLength then
+                                bestWeapon = weaponName
+                                bestSkinKey = skinKey
+                                bestSkinToken = matchedToken
+                                bestLength = matchedLength
+                            end
+                        end
+                    end
+                end
+
+                if bestWeapon then
+                    return bestWeapon, bestSkinKey, current, bestSkinToken
+                end
+
+                -- Keep exact weapon identification for animation replacement,
+                -- but do not treat a plain weapon model as a skinned model.
                 for weaponName in pairs(skinVisualOverrides) do
                     if normalizeWeaponModelName(weaponName) == modelName then
-                        return weaponName
+                        return weaponName, nil, current, nil
                     end
                 end
             end
         end
         current = current.Parent
     end
-    return nil
+    return nil, nil, nil, nil
 end
+
+-- Resolve the actual configured skin on the live first-person model.
+-- Return the owning weapon key only when that exact skin has at least one
+-- usable animation replacement configured.
+local function getConfiguredAnimationSkinForModel(model)
+    if not model then return nil, nil end
+    local modelName = normalizeWeaponModelName(model.Name)
+    if modelName == "" then return nil, nil end
+
+    local bestWeapon, bestSkin, bestLength = nil, nil, 0
+    for weaponName, weaponSkins in pairs(skinVisualOverrides) do
+        if type(weaponSkins) == "table" then
+            for skinKey, entry in pairs(weaponSkins) do
+                if type(entry) == "table" and type(entry.ModelAnimations) == "table" then
+                    local displayName = type(entry.Name) == "string" and entry.Name ~= ""
+                        and entry.Name or tostring(skinKey)
+                    local keyName = normalizeWeaponModelName(skinKey)
+                    local displayNormalized = normalizeWeaponModelName(displayName)
+                    local matchedLength = 0
+                    if keyName ~= "" and modelName:find(keyName, 1, true) then
+                        matchedLength = #keyName
+                    end
+                    if displayNormalized ~= "" and modelName:find(displayNormalized, 1, true)
+                        and #displayNormalized > matchedLength then
+                        matchedLength = #displayNormalized
+                    end
+
+                    local hasReplacement = false
+                    for _, pair in ipairs(entry.ModelAnimations) do
+                        if type(pair) == "table"
+                            and normalizeModelAnimationId(pair.OriginalId)
+                            and normalizeModelAnimationId(pair.ReplacementId) then
+                            hasReplacement = true
+                            break
+                        end
+                    end
+
+                    if hasReplacement and matchedLength > bestLength then
+                        bestWeapon = tostring(weaponName)
+                        bestSkin = tostring(skinKey)
+                        bestLength = matchedLength
+                    end
+                end
+            end
+        end
+    end
+    return bestWeapon, bestSkin
+end
+
+-- The skin is identified by a child Model INSIDE FirstPerson. Do not assume
+-- that the first Model child is the weapon: scan all descendant Models and
+-- select the most specific configured skin-name match.
+local function getConfiguredSkinModelInsideFirstPerson()
+    local viewModels = workspace:FindFirstChild("ViewModels")
+    local firstPerson = viewModels and viewModels:FindFirstChild("FirstPerson")
+    if not firstPerson then
+        return nil, nil, nil
+    end
+
+    local bestModel, bestWeapon, bestSkin, bestLength = nil, nil, nil, 0
+    for _, descendant in ipairs(firstPerson:GetDescendants()) do
+        if descendant:IsA("Model") then
+            local weaponName, skinName = getConfiguredAnimationSkinForModel(descendant)
+            if weaponName and skinName then
+                local modelName = normalizeWeaponModelName(descendant.Name)
+                local skinKey = normalizeWeaponModelName(skinName)
+                local matchedLength = skinKey ~= "" and modelName:find(skinKey, 1, true)
+                    and #skinKey or 0
+
+                -- Also account for configured display names when they are
+                -- what appears in the live model name.
+                local skins = skinVisualOverrides[weaponName]
+                local entry = skins and skins[skinName]
+                local displayName = type(entry) == "table" and entry.Name or nil
+                local displayKey = normalizeWeaponModelName(displayName)
+                if displayKey ~= "" and modelName:find(displayKey, 1, true) then
+                    matchedLength = math.max(matchedLength, #displayKey)
+                end
+
+                if matchedLength > bestLength then
+                    bestModel = descendant
+                    bestWeapon = weaponName
+                    bestSkin = skinName
+                    bestLength = matchedLength
+                end
+            end
+        end
+    end
+
+    return bestModel, bestWeapon, bestSkin
+end
+
+-- Automatically suppress ONLY the sprinting spring while the configured
+-- skin is the visible first-person model AND its matching weapon item is
+-- the exact item currently equipped in the local FighterState.
+local automaticAnimationMotionOverride = false
+
+local function updateAutomaticAnimationMotionOverride()
+    -- This is the actual skin-named Model found under FirstPerson, not an
+    -- assumed first child and not a name guessed from the FighterState item.
+    local skinModel, matchedWeaponName, matchedSkinName =
+        getConfiguredSkinModelInsideFirstPerson()
+    local shouldOverride = skinModel ~= nil
+        and matchedWeaponName ~= nil
+        and matchedSkinName ~= nil
+    automaticAnimationMotionOverride = shouldOverride
+
+    local registry = tbl17.cache.AutomaticSprintMotionDisablers
+    local localPlayer = game:GetService("Players").LocalPlayer
+    if registry then
+        for disabler in pairs(registry) do
+            local fighterState = disabler and disabler._fighterState
+            if fighterState and fighterState.Player == localPlayer
+                and disabler.SetAutomaticSprintingDisabled then
+                -- The skin-named first-person Model is the authoritative
+                -- equipped-gun check. Apply only to the local FighterState's
+                -- current equipped item, passing its identity so a weapon
+                -- swap between detection and application cannot affect the
+                -- newly equipped item accidentally.
+                local equippedItem = fighterState:GetEquippedItem()
+                local isVisibleSkinOnEquippedGun = shouldOverride
+                    and equippedItem ~= nil
+
+                pcall(function()
+                    disabler:SetAutomaticSprintingDisabled(
+                        isVisibleSkinOnEquippedGun,
+                        equippedItem
+                    )
+                end)
+            end
+        end
+    end
+end
+
+-- Viewmodels are recreated during equips, so watch the live FirstPerson
+-- model and the FighterState equipped-item identity together.
+task.spawn(function()
+    while true do
+        pcall(updateAutomaticAnimationMotionOverride)
+        task.wait(0.12)
+    end
+end)
 
 local function getWeaponAnimationReplacement(weaponName, animationId)
     local normalized = normalizeModelAnimationId(animationId)
     if not normalized then return nil end
 
     local function collect(weaponSkins)
-        local foundId, foundSlot, ambiguous = nil, nil, false
+        local foundId, foundSlot, foundSpeed, ambiguous = nil, nil, nil, false
         if type(weaponSkins) ~= "table" then return nil, false end
         for _, entry in pairs(weaponSkins) do
             if type(entry) == "table" and type(entry.ModelAnimations) == "table" then
@@ -61247,35 +62259,38 @@ local function getWeaponAnimationReplacement(weaponName, animationId)
                     local replacementId = normalizeModelAnimationId(pair.ReplacementId)
                     if originalId == normalized and replacementId then
                         local slot = type(pair.Slot) == "string" and pair.Slot or ""
-                        if foundId and (foundId ~= replacementId or foundSlot ~= slot) then
+                        local configuredSpeed = math.clamp(tonumber(pair.Speed) or 1, 0.1, 5)
+                        if foundId and (foundId ~= replacementId or foundSlot ~= slot
+                            or foundSpeed ~= configuredSpeed) then
                             ambiguous = true
                         else
-                            foundId, foundSlot = replacementId, slot
+                            foundId, foundSlot, foundSpeed = replacementId, slot, configuredSpeed
                         end
                     end
                 end
             end
         end
-        if ambiguous then return nil, true, nil end
-        return foundId, false, foundSlot
+        if ambiguous then return nil, true, nil, nil end
+        return foundId, false, foundSlot, foundSpeed
     end
 
     if weaponName then
-        local replacement, ambiguous, slot = collect(skinVisualOverrides[weaponName])
+        local replacement, ambiguous, slot, configuredSpeed = collect(skinVisualOverrides[weaponName])
         if ambiguous then return nil end
-        if replacement then return replacement, slot end
+        if replacement then return replacement, slot, configuredSpeed end
     end
 
-    local uniqueReplacement, uniqueSlot, found = nil, nil, false
+    local uniqueReplacement, uniqueSlot, uniqueSpeed, found = nil, nil, nil, false
     for _, weaponSkins in pairs(skinVisualOverrides) do
-        local replacement, ambiguous, slot = collect(weaponSkins)
+        local replacement, ambiguous, slot, configuredSpeed = collect(weaponSkins)
         if ambiguous then return nil end
         if replacement then
-            if found and (replacement ~= uniqueReplacement or slot ~= uniqueSlot) then return nil end
-            uniqueReplacement, uniqueSlot, found = replacement, slot, true
+            if found and (replacement ~= uniqueReplacement or slot ~= uniqueSlot
+                or configuredSpeed ~= uniqueSpeed) then return nil end
+            uniqueReplacement, uniqueSlot, uniqueSpeed, found = replacement, slot, configuredSpeed, true
         end
     end
-    return found and uniqueReplacement or nil, found and uniqueSlot or nil
+    return found and uniqueReplacement or nil, found and uniqueSlot or nil, found and uniqueSpeed or nil
 end
 
 local replacementAnimationCache = {}
@@ -61310,12 +62325,30 @@ local function stopAnimatorReplacementTracks(animator, slotsToStop)
     if next(tracks) == nil then activeReplacementTracks[animator] = nil end
 end
 
+local function stopAllPlayingAnimationTracks(animator, exceptTrack)
+    local ok, playingTracks = pcall(function()
+        return animator:GetPlayingAnimationTracks()
+    end)
+    if not ok or type(playingTracks) ~= "table" then return end
+
+    for _, playingTrack in ipairs(playingTracks) do
+        if playingTrack ~= exceptTrack then
+            pcall(function() playingTrack:Stop(0.05) end)
+        end
+    end
+end
+
 local function stopConflictingReplacementTracks(animator, incomingSlot)
-	print(incomingSlot)
-    if incomingSlot == "Equip" or incomingSlot == "Shoot" or incomingSlot == "Reload" or incomingSlot == "Reload Empty" then
+    if incomingSlot == "Shoot" then
+        -- Shoot takes over from the custom idle, then idle is restarted
+        -- by the Shoot replacement's Stopped callback.
+        stopAnimatorReplacementTracks(animator, { Idle = true, Shoot = true })
+    elseif incomingSlot == "Equip" or incomingSlot == "Reload" or incomingSlot == "Reload Empty" then
         stopAnimatorReplacementTracks(animator)
     elseif incomingSlot == "Idle" then
-        stopAnimatorReplacementTracks(animator, { Equip = true, Idle = true })
+        -- A requested idle takes priority over every other animation.
+        stopAnimatorReplacementTracks(animator)
+        stopAllPlayingAnimationTracks(animator)
     elseif incomingSlot == "Sprint" then
         stopAnimatorReplacementTracks(animator, { Idle = true })
     elseif incomingSlot == "Inspect" then
@@ -61323,147 +62356,287 @@ local function stopConflictingReplacementTracks(animator, incomingSlot)
     end
 end
 
-local function getWeaponAnimationSoundEffects(weaponName, wantedSlot)
-    local function collect(weaponSkins, exactSlot)
-        local found = {}
-        if type(weaponSkins) ~= "table" then return found end
-        for skinName, entry in pairs(weaponSkins) do
-            if type(entry) == "table" and type(entry.SoundEffects) == "table" then
-                for _, effect in ipairs(entry.SoundEffects) do
-                    if type(effect) == "table" and type(effect.SoundId) == "string" then
-                        local configuredSlot = tostring(effect.Slot or "")
-                        if not exactSlot or configuredSlot == wantedSlot
-                            or string.lower(configuredSlot) == string.lower(tostring(wantedSlot or "")) then
-                            table.insert(found, effect)
-                            print("[AnimationSoundEffect] Found saved cue:", tostring(weaponName),
-                                tostring(skinName), "configured slot:", configuredSlot,
-                                "requested slot:", tostring(wantedSlot), "ID:", effect.SoundId)
-                        end
+local activeWeaponSounds = {}
+local weaponSoundGeneration = {}
+
+local function destroyTrackedSound(weaponName, sound)
+    local key = tostring(weaponName or "")
+    local sounds = activeWeaponSounds[key]
+    if sounds then
+        sounds[sound] = nil
+        if next(sounds) == nil then activeWeaponSounds[key] = nil end
+    end
+    if sound and sound.Parent then
+        pcall(function() sound:Stop() end)
+        sound:Destroy()
+    end
+end
+
+local function getWeaponAnimationSoundEffects(weaponName, skinName, wantedSlot)
+    local found = {}
+    local weaponSkins = weaponName and skinVisualOverrides[weaponName]
+    local entry = type(weaponSkins) == "table" and weaponSkins[skinName] or nil
+    if type(entry) ~= "table" or type(entry.SoundEffects) ~= "table" then
+        return found
+    end
+
+    -- Sounds belong only to the exact skin represented by the live viewmodel.
+    local wanted = string.lower(tostring(wantedSlot or ""))
+    for _, effect in ipairs(entry.SoundEffects) do
+        if type(effect) == "table" and type(effect.SoundId) == "string"
+            and string.lower(tostring(effect.Slot or "")) == wanted then
+            table.insert(found, effect)
+        end
+    end
+    return found
+end
+
+local function cleanupWeaponWorkspaceSounds(soundKey)
+    local key = tostring(soundKey or "")
+    local isExactSoundKey = key:find("|", 1, true) ~= nil
+    local weaponPrefix = isExactSoundKey and key or (key .. "|")
+
+    -- Invalidate pending delayed cues for the exact skin key, or every skin
+    -- belonging to a weapon if a plain weapon name was supplied.
+    if isExactSoundKey then
+        weaponSoundGeneration[key] = (weaponSoundGeneration[key] or 0) + 1
+    else
+        for generationKey in pairs(weaponSoundGeneration) do
+            if generationKey == key or generationKey:sub(1, #weaponPrefix) == weaponPrefix then
+                weaponSoundGeneration[generationKey] = (weaponSoundGeneration[generationKey] or 0) + 1
+            end
+        end
+        local configuredSkins = skinVisualOverrides[key]
+        if type(configuredSkins) == "table" then
+            for skinKey in pairs(configuredSkins) do
+                local combinedKey = key .. "|" .. tostring(skinKey)
+                weaponSoundGeneration[combinedKey] = (weaponSoundGeneration[combinedKey] or 0) + 1
+            end
+        end
+    end
+
+    -- Destroy tracked sounds using the same exact keys used during playback.
+    for activeKey, sounds in pairs(activeWeaponSounds) do
+        local shouldClean = isExactSoundKey
+            and activeKey == key
+            or (not isExactSoundKey and (activeKey == key or activeKey:sub(1, #weaponPrefix) == weaponPrefix))
+        if shouldClean then
+            for sound in pairs(sounds) do
+                if sound and sound:GetAttribute("AnimationSoundProtectedShootStart") ~= true then
+                    pcall(function() sound:Stop() end)
+                    pcall(function() sound:Destroy() end)
+                    sounds[sound] = nil
+                end
+            end
+            if next(sounds) == nil then
+                activeWeaponSounds[activeKey] = nil
+            end
+        end
+    end
+
+    -- Catch any matching Sound that escaped the tracking table.
+    local roots = { workspace }
+    local camera = workspace.CurrentCamera
+    if camera and camera ~= workspace then
+        table.insert(roots, camera)
+    end
+    local seen = {}
+    for _, root in ipairs(roots) do
+        for _, instance in ipairs(root:GetDescendants()) do
+            if not seen[instance] then
+                seen[instance] = true
+                if instance:IsA("Sound") then
+                    local attributeKey = instance:GetAttribute("AnimationSoundKey")
+                    local matches = isExactSoundKey
+                        and attributeKey == key
+                        or (not isExactSoundKey and type(attributeKey) == "string"
+                            and (attributeKey == key or attributeKey:sub(1, #weaponPrefix) == weaponPrefix))
+                    if matches and instance:GetAttribute("AnimationSoundProtectedShootStart") ~= true then
+                        pcall(function() instance:Stop() end)
+                        pcall(function() instance:Destroy() end)
                     end
                 end
             end
         end
-        return found
     end
-
-    -- Prefer cues for the current weapon and exact animation slot.
-    if weaponName then
-        local exact = collect(skinVisualOverrides[weaponName], true)
-        if #exact > 0 then return exact end
-
-        -- If the cue is saved on this weapon but its slot label differs from
-        -- the runtime's detected slot, still play it instead of silently
-        -- dropping it. This also prints both slot names for diagnosis.
-        local weaponCues = collect(skinVisualOverrides[weaponName], false)
-        if #weaponCues > 0 then
-            warn("[AnimationSoundEffect] No exact slot match for", tostring(weaponName),
-                tostring(wantedSlot), "- falling back to this weapon's saved cue(s).")
-            return weaponCues
-        end
-    end
-
-    -- Last-resort fallback: scan all saved weapon/skin entries.
-    local exactAll, allCues = {}, {}
-    for savedWeapon, weaponSkins in pairs(skinVisualOverrides) do
-        for _, effect in ipairs(collect(weaponSkins, false)) do
-            table.insert(allCues, effect)
-            local configuredSlot = tostring(effect.Slot or "")
-            if configuredSlot == wantedSlot
-                or string.lower(configuredSlot) == string.lower(tostring(wantedSlot or "")) then
-                table.insert(exactAll, effect)
-            end
-        end
-    end
-    if #exactAll > 0 then return exactAll end
-    if #allCues > 0 then
-        warn("[AnimationSoundEffect] No exact slot match anywhere for", tostring(wantedSlot),
-            "- falling back to all saved cue(s).")
-        return allCues
-    end
-
-    warn("[AnimationSoundEffect] No SoundEffects data exists in skinVisualOverrides.",
-        "Current weapon:", tostring(weaponName), "requested slot:", tostring(wantedSlot))
-    return {}
 end
 
-local function playWeaponAnimationSoundEffects(weaponName, slotName, animationTrack)
-    local effects = getWeaponAnimationSoundEffects(weaponName, slotName)
-    print("[AnimationSoundEffect] Triggered:", tostring(weaponName), tostring(slotName), "cue count:", #effects)
+local function playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplayName, viewModel, slotName, animationTrack)
+    -- A missing skin match means this viewmodel is not the configured skin.
+    -- Never create a sound for it.
+    if type(skinName) ~= "string" or skinName == "" then return end
 
-    if #effects == 0 then
-        warn("[AnimationSoundEffect] No sound cues found for this weapon/animation slot.")
-        return
-    end
+    local weaponKey = tostring(weaponName or "") .. "|" .. tostring(skinName)
+    local soundSkinName = tostring(skinDisplayName or skinName)
+    local soundName = soundSkinName .. "_" .. tostring(slotName or "")
 
-    local debris = game:GetService("Debris")
-    for index, effect in ipairs(effects) do
-        local soundId = normalizeModelAnimationId(effect.SoundId)
-        if not soundId then
-            warn("[AnimationSoundEffect] Cue", index, "has an invalid/empty SoundId:", tostring(effect.SoundId))
-            continue
+    -- The skin identity is deliberately embedded in Sound.Name. A sound is
+    -- valid only while that same skin text is present in the live viewmodel's
+    -- name. Do not rely on equip/ancestry events to decide whether it survives.
+    local function soundSkinMatchesViewModel(sound)
+        if not sound or not sound.Parent then
+            return false
         end
 
-        -- Create a distinct Sound instance for every cue and parent it
-        -- directly to Workspace as requested.
-        local sound = Instance.new("Sound")
-        sound.Name = tostring(slotName)
-        sound.SoundId = soundId
-        sound.Volume = 1
-        sound.PlaybackSpeed = math.clamp(tonumber(effect.Speed) or 1, 0.05, 5)
-        sound.RollOffMode = Enum.RollOffMode.InverseTapered
-        sound.Parent = workspace
+        -- Always inspect the current model at workspace.ViewModels.FirstPerson.
+        local currentViewModel = getCurrentFirstPersonViewModel()
+        if not currentViewModel then
+            return false
+        end
 
-        local pitchShift = Instance.new("PitchShiftSoundEffect")
-        pitchShift.Octave = math.clamp(tonumber(effect.Pitch) or 1, 0.5, 2)
-        pitchShift.Parent = sound
+        -- This is the skin token used in Sound.Name (before the slot suffix).
+        local skinInSound = sound:GetAttribute("AnimationSoundSkinName")
+        if type(skinInSound) ~= "string" or skinInSound == "" then
+            skinInSound = soundSkinName
+        end
 
+        local normalizedSkinInSound = normalizeWeaponModelName(skinInSound)
+        local normalizedViewModelName = normalizeWeaponModelName(currentViewModel.Name)
+
+        return normalizedSkinInSound ~= ""
+            and normalizedViewModelName:find(normalizedSkinInSound, 1, true) ~= nil
+    end
+    local generation = weaponSoundGeneration[weaponKey] or 0
+    local animationStopped = false
+    local trackSounds = {}
+    local isShootSlot = string.lower(tostring(slotName or "")) == "shoot"
+
+    local function cancelAnimationSounds()
+        if animationStopped then return end
+        animationStopped = true
+        for sound in pairs(trackSounds) do
+            destroyTrackedSound(weaponKey, sound)
+            trackSounds[sound] = nil
+        end
+    end
+
+    if animationTrack then
+        animationTrack.Stopped:Connect(cancelAnimationSounds)
+        if not animationTrack.IsPlaying then cancelAnimationSounds() end
+    end
+    if animationStopped then return end
+
+    local effects = getWeaponAnimationSoundEffects(weaponName, skinName, slotName)
+    if #effects == 0 then return end
+
+    local debris = game:GetService("Debris")
+    for _, effect in ipairs(effects) do
         local delaySeconds = math.max(0, tonumber(effect.Time) or 0)
-        print("[AnimationSoundEffect] CREATED in Workspace:", sound:GetFullName(),
-            "SoundId:", sound.SoundId, "delay:", delaySeconds,
-            "speed:", sound.PlaybackSpeed, "pitch:", pitchShift.Octave)
+        local protectedShootStart = isShootSlot and delaySeconds == 0
 
-        task.delay(delaySeconds, function()
-            if not sound.Parent then
-                warn("[AnimationSoundEffect] Sound was removed before playback:", soundId)
-                return
-            end
+        if not protectedShootStart and (animationStopped or (animationTrack and not animationTrack.IsPlaying)
+            or (weaponSoundGeneration[weaponKey] or 0) ~= generation) then
+            cancelAnimationSounds()
+            break
+        end
 
-            -- Do not gate playback on animationTrack.IsPlaying: Roblox can
-            -- report the track stopped during transitions even when this cue
-            -- should still fire at its configured timestamp.
-            local endedConnection
-            endedConnection = sound.Ended:Connect(function()
-                if endedConnection then
-                    endedConnection:Disconnect()
-                    endedConnection = nil
+        local soundId = normalizeModelAnimationId(effect.SoundId)
+        if soundId then
+            local function playCue()
+                -- A Shoot cue at exactly 0 seconds is detached from the
+                -- replacement track: the animation swap remover may stop the
+                -- source/replacement track immediately after this point.
+                -- This keeps long/delayed cue lists from accumulating instances
+                -- during equip, and cancels later cues after stop/unequip.
+                if not protectedShootStart and (animationStopped
+                    or (animationTrack and not animationTrack.IsPlaying)
+                    or (weaponSoundGeneration[weaponKey] or 0) ~= generation) then
+                    return
                 end
-                print("[AnimationSoundEffect] ENDED:", soundId)
-                if sound.Parent then sound:Destroy() end
-            end)
 
-            local ok, err = pcall(function()
-                sound:Play()
-            end)
+                local currentViewModel = getCurrentFirstPersonViewModel()
+                local normalizedSkinNameInSound = normalizeWeaponModelName(soundSkinName)
+                local normalizedViewModelName = currentViewModel
+                    and normalizeWeaponModelName(currentViewModel.Name) or ""
+                if not currentViewModel or normalizedSkinNameInSound == ""
+                    or not normalizedViewModelName:find(normalizedSkinNameInSound, 1, true) then
+                    return
+                end
 
-            if ok then
-                print("[AnimationSoundEffect] PLAY() CALLED:", soundId,
-                    "IsPlaying:", sound.IsPlaying, "IsLoaded:", sound.IsLoaded)
-            else
-                warn("[AnimationSoundEffect] PLAY() FAILED:", soundId, tostring(err))
-                sound:Destroy()
-                return
+                local sound = Instance.new("Sound")
+                sound.Name = soundName
+                sound:SetAttribute("AnimationSoundWeapon", tostring(weaponName or ""))
+                sound:SetAttribute("AnimationSoundSkin", tostring(skinName))
+                sound:SetAttribute("AnimationSoundSkinName", soundSkinName)
+                sound:SetAttribute("AnimationSoundKey", weaponKey)
+                if protectedShootStart then
+                    sound:SetAttribute("AnimationSoundProtectedShootStart", true)
+                end
+                sound.SoundId = soundId
+                sound.Volume = 1
+                sound.PlaybackSpeed = math.clamp(tonumber(effect.Speed) or 1, 0.05, 5)
+                sound.RollOffMode = Enum.RollOffMode.InverseTapered
+
+                local pitchShift = Instance.new("PitchShiftSoundEffect")
+                pitchShift.Octave = math.clamp(tonumber(effect.Pitch) or 1, 0.5, 2)
+                pitchShift.Parent = sound
+
+                activeWeaponSounds[weaponKey] = activeWeaponSounds[weaponKey] or {}
+                activeWeaponSounds[weaponKey][sound] = true
+                if not protectedShootStart then
+                    trackSounds[sound] = true
+                end
+                sound.Parent = workspace
+
+                task.spawn(function()
+                    while sound.Parent do
+                        if not soundSkinMatchesViewModel(sound) then
+                            pcall(function() sound:Stop() end)
+                            if sound:GetAttribute("AnimationSoundProtectedShootStart") ~= true then
+                                pcall(function() sound:Destroy() end)
+                            end
+                            trackSounds[sound] = nil
+                            local tracked = activeWeaponSounds[weaponKey]
+                            if tracked then
+                                tracked[sound] = nil
+                                if next(tracked) == nil then
+                                    activeWeaponSounds[weaponKey] = nil
+                                end
+                            end
+                            break
+                        end
+                        task.wait(0.05)
+                    end
+                end)
+
+                local endedConnection
+                endedConnection = sound.Ended:Connect(function()
+                    if endedConnection then endedConnection:Disconnect() end
+                    if sound:GetAttribute("AnimationSoundProtectedShootStart") ~= true then
+                        destroyTrackedSound(weaponKey, sound)
+                    else
+                        local tracked = activeWeaponSounds[weaponKey]
+                        if tracked then
+                            tracked[sound] = nil
+                            if next(tracked) == nil then activeWeaponSounds[weaponKey] = nil end
+                        end
+                    end
+                    trackSounds[sound] = nil
+                end)
+
+                local ok = pcall(function() sound:Play() end)
+                if not ok then
+                    destroyTrackedSound(weaponKey, sound)
+                    trackSounds[sound] = nil
+                    return
+                end
+                debris:AddItem(sound, 30)
             end
 
-            -- Keep the instance alive long enough for normal playback and
-            -- clean it up if the asset never loads or cannot be played.
-            debris:AddItem(sound, 30)
-        end)
+            if protectedShootStart then
+                -- Fire synchronously at animation time 0; do not defer this
+                -- cue, since the swap remover can stop the track next.
+                playCue()
+            else
+                task.delay(delaySeconds, playCue)
+            end
+        end
     end
 end
 
 local function getWeaponSlotReplacement(weaponName, wantedSlot)
     local function collect(weaponSkins)
-        local foundId = nil
+        local foundId, foundSpeed = nil, nil
         if type(weaponSkins) ~= "table" then return nil, false end
         for _, entry in pairs(weaponSkins) do
             if type(entry) == "table" and type(entry.ModelAnimations) == "table" then
@@ -61471,46 +62644,53 @@ local function getWeaponSlotReplacement(weaponName, wantedSlot)
                     if pair.Slot == wantedSlot then
                         local replacementId = normalizeModelAnimationId(pair.ReplacementId)
                         if replacementId then
-                            if foundId and foundId ~= replacementId then return nil, true end
-                            foundId = replacementId
+                            local configuredSpeed = math.clamp(tonumber(pair.Speed) or 1, 0.1, 5)
+                            if foundId and (foundId ~= replacementId or foundSpeed ~= configuredSpeed) then
+                                return nil, true
+                            end
+                            foundId, foundSpeed = replacementId, configuredSpeed
                         end
                     end
                 end
             end
         end
-        return foundId, false
+        return foundId, false, foundSpeed
     end
 
     if weaponName then
-        local id, ambiguous = collect(skinVisualOverrides[weaponName])
+        local id, ambiguous, configuredSpeed = collect(skinVisualOverrides[weaponName])
         if ambiguous then return nil end
-        if id then return id end
+        if id then return id, configuredSpeed end
     end
 
-    local uniqueId = nil
+    local uniqueId, uniqueSpeed = nil, nil
     for _, weaponSkins in pairs(skinVisualOverrides) do
-        local id, ambiguous = collect(weaponSkins)
-        if ambiguous or (id and uniqueId and id ~= uniqueId) then return nil end
-        if id then uniqueId = id end
+        local id, ambiguous, configuredSpeed = collect(weaponSkins)
+        if ambiguous or (id and uniqueId and (id ~= uniqueId or configuredSpeed ~= uniqueSpeed)) then return nil end
+        if id then uniqueId, uniqueSpeed = id, configuredSpeed end
     end
-    return uniqueId
+    return uniqueId, uniqueSpeed
 end
 
 local function playIdleReplacementIfClear(animator, weaponName, priority)
-    local idleId = getWeaponSlotReplacement(weaponName, "Idle")
+    local idleId, idleSpeed = getWeaponSlotReplacement(weaponName, "Idle")
     if not idleId then return end
+    idleSpeed = math.clamp(tonumber(idleSpeed) or 1, 0.1, 5)
 
     local tracks = activeReplacementTracks[animator]
     if tracks then
-        for _, record in pairs(tracks) do
-            local slot = type(record) == "table" and record.Slot or ""
-            if slot ~= "Idle" then return end
-        end
         -- An idle is already active; do not stack another copy.
         for _, record in pairs(tracks) do
-            if (type(record) == "table" and record.Slot == "Idle") then return end
+            local existingTrack = type(record) == "table" and record.Track or record
+            local slot = type(record) == "table" and record.Slot or ""
+            if slot == "Idle" and existingTrack then return end
         end
     end
+
+    -- Idle is the final fallback: clear every replacement and every native
+    -- animation still playing before starting the configured idle.
+    stopAnimatorReplacementTracks(animator)
+    stopAllPlayingAnimationTracks(animator)
 
     local ok, idleTrack = pcall(function()
         return animator:LoadAnimation(getReplacementAnimation(idleId))
@@ -61530,18 +62710,59 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
             if next(current) == nil then activeReplacementTracks[animator] = nil end
         end
     end)
-    idleTrack:Play(0.1)
+    idleTrack:Play(0.1, 1, idleSpeed)
 end
 
 local function watchWeaponAnimator(animator, firstPerson)
     if watchedWeaponAnimators[animator] then return end
     watchedWeaponAnimators[animator] = true
+    -- Cache the weapon identity while the animator is still inside its model;
+    -- once unequipped, its ancestry may already be gone when the event fires.
+    local trackedWeaponName, trackedSkinName, trackedViewModel =
+        getWeaponNameForAnimator(animator, firstPerson)
+    local trackedSoundKey = trackedWeaponName and trackedSkinName
+        and (tostring(trackedWeaponName) .. "|" .. tostring(trackedSkinName)) or nil
+    local cleanedUp = false
 
-    animator.AncestryChanged:Connect(function(_, parent)
-        if parent == nil then
-            stopAnimatorReplacementTracks(animator)
+    local function onViewModelRemoved()
+        if cleanedUp then return end
+        cleanedUp = true
+        if trackedSoundKey then
+            cleanupWeaponWorkspaceSounds(trackedSoundKey)
         end
+        stopAnimatorReplacementTracks(animator)
+    end
+
+    -- Watch the viewmodel itself as well as the Animator. In some game builds
+    -- the Animator remains parented while its model is removed/reparented.
+    if trackedViewModel then
+        trackedViewModel.AncestryChanged:Connect(function()
+            -- A viewmodel is often reparented directly instead of being
+            -- destroyed. Treat leaving the active first-person root as
+            -- unequipping, even when the new Parent is not nil.
+            if not trackedViewModel:IsDescendantOf(firstPerson) then
+                onViewModelRemoved()
+            end
+        end)
+    end
+    animator.AncestryChanged:Connect(function(_, parent)
+        if parent == nil then onViewModelRemoved() end
     end)
+
+    -- AncestryChanged can fire before the reparent is fully settled in some
+    -- cases. Poll the cached model as a fallback so lingering Workspace
+    -- sounds are still removed when the weapon leaves the viewmodel root.
+    if trackedViewModel and firstPerson then
+        task.spawn(function()
+            while not cleanedUp do
+                if not trackedViewModel:IsDescendantOf(firstPerson) then
+                    onViewModelRemoved()
+                    break
+                end
+                task.wait(0.05)
+            end
+        end)
+    end
 
     animator.AnimationPlayed:Connect(function(track)
         if allowedReplacementTracks[track] then
@@ -61552,8 +62773,9 @@ local function watchWeaponAnimator(animator, firstPerson)
 
         local sourceAnimation = track.Animation
         if not sourceAnimation then return end
-        local weaponName = getWeaponNameForAnimator(animator, firstPerson)
-        local replacementId, replacementSlot = getWeaponAnimationReplacement(weaponName, sourceAnimation.AnimationId)
+        local weaponName, skinName, soundViewModel, skinDisplayName = getWeaponNameForAnimator(animator, firstPerson)
+        local replacementId, replacementSlot, configuredAnimationSpeed =
+            getWeaponAnimationReplacement(weaponName, sourceAnimation.AnimationId)
         if not replacementId then return end
 
         -- A sprint replacement is valid only while the local player is
@@ -61594,7 +62816,7 @@ local function watchWeaponAnimator(animator, firstPerson)
 
         local priority = track.Priority
         local looped = track.Looped
-        local speed = track.Speed
+        local speed = track.Speed * math.clamp(tonumber(configuredAnimationSpeed) or 1, 0.1, 5)
         local baseSpeed = speed
         if replacementSlot == "Sprint" then
             local moving, airborne = getLocalPlayerMovementState()
@@ -61617,8 +62839,8 @@ local function watchWeaponAnimator(animator, firstPerson)
             existingTracks[sourceId] = nil
         end
 
-        -- Apply the requested priority rules while allowing unrelated
-        -- animation slots (for example Shoot) to coexist.
+        -- Idle may interrupt Shoot. The Idle slot's conflict rule below
+        -- stops the active Shoot replacement before the Idle replacement loads.
         stopConflictingReplacementTracks(animator, replacementSlot)
         local tracks = activeReplacementTracks[animator]
         if not tracks then
@@ -61661,10 +62883,16 @@ local function watchWeaponAnimator(animator, firstPerson)
                 if next(currentTracks) == nil then activeReplacementTracks[animator] = nil end
             end
 
-            -- Return to the configured idle after equip finishes or sprint ends,
-            -- but only when no other action replacement is still active.
-            if replacementSlot == "Equip" or replacementSlot == "Sprint" then
+            -- Return to the configured idle after Equip, Shoot, or Sprint
+            -- finishes, but only when no other action replacement is active.
+            if replacementSlot == "Equip" or replacementSlot == "Shoot"
+                or replacementSlot == "Sprint" or replacementSlot == "Reload"
+                or replacementSlot == "Reload Empty" then
+                -- Both normal and empty reload replacements return to the
+                -- configured REPLACEMENT Idle animation when they finish.
                 task.defer(function()
+                    -- Wait one scheduler turn for the stopped track to be
+                    -- removed from Animator:GetPlayingAnimationTracks().
                     playIdleReplacementIfClear(animator, weaponName, priority)
                 end)
             end
@@ -61672,10 +62900,17 @@ local function watchWeaponAnimator(animator, firstPerson)
         -- Keep sprint at Movement priority so it cannot visually cover
         -- higher-priority Equip or Shoot actions, even if their source track
         -- uses a lower-than-expected priority.
+        -- Keep the source animation's priority unchanged (except the
+        -- existing Sprint movement rule). Shoot replacements must be one-shot
+        -- so their Stopped event can bring the configured idle back.
         replacementTrack.Priority = replacementSlot == "Sprint" and Enum.AnimationPriority.Movement or priority
-        replacementTrack.Looped = looped
+        if replacementSlot == "Shoot" then
+            replacementTrack.Looped = false
+        else
+            replacementTrack.Looped = looped
+        end
         replacementTrack:Play(0.1, 1, speed)
-        playWeaponAnimationSoundEffects(weaponName, replacementSlot or "", replacementTrack)
+        playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplayName, soundViewModel, replacementSlot or "", replacementTrack)
 
         -- Stop only the exact source track being replaced. Suppress the
         -- source-stopped cleanup for this intentional replacement stop.
@@ -61713,13 +62948,44 @@ end)
 
 task.spawn(function()
     while true do
-        for _, root in ipairs(getAnimationRoots()) do
-            if root:IsA("Animator") then
-                watchWeaponAnimator(root, root)
+        -- Only allow first-person weapon animations while a configured skin
+        -- name is actually present in a Model under workspace.ViewModels.FirstPerson.
+        local viewModels = workspace:FindFirstChild("ViewModels")
+        local firstPerson = viewModels and viewModels:FindFirstChild("FirstPerson")
+        local hasConfiguredSkinModel = firstPerson ~= nil
+            and getConfiguredSkinModelInsideFirstPerson() ~= nil
+
+        if firstPerson then
+            local function inspectFirstPersonAnimator(animator)
+                if not hasConfiguredSkinModel then
+                    -- No matching skin-named Model is present: stop every
+                    -- currently playing track, including custom replacements.
+                    stopAnimatorReplacementTracks(animator)
+                    stopAllPlayingAnimationTracks(animator)
+                end
+                watchWeaponAnimator(animator, firstPerson)
             end
-            for _, object in ipairs(root:GetDescendants()) do
+
+            if firstPerson:IsA("Animator") then
+                inspectFirstPersonAnimator(firstPerson)
+            end
+            for _, object in ipairs(firstPerson:GetDescendants()) do
                 if object:IsA("Animator") then
-                    watchWeaponAnimator(object, root)
+                    inspectFirstPersonAnimator(object)
+                end
+            end
+        end
+
+        -- Keep the existing watcher for any other animation roots as well.
+        for _, root in ipairs(getAnimationRoots()) do
+            if root ~= firstPerson then
+                if root:IsA("Animator") then
+                    watchWeaponAnimator(root, root)
+                end
+                for _, object in ipairs(root:GetDescendants()) do
+                    if object:IsA("Animator") then
+                        watchWeaponAnimator(object, root)
+                    end
                 end
             end
         end
