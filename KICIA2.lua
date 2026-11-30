@@ -62338,8 +62338,6 @@ local function stopAllPlayingAnimationTracks(animator, exceptTrack)
     end
 end
 
--- Idle is cleared by action handlers, never the other way around.
-
 local function stopConflictingReplacementTracks(animator, incomingSlot, incomingTrack)
     if incomingSlot == "Shoot" or incomingSlot == "Reload" or incomingSlot == "Reload Empty" then
         -- Shoot and Reload stop ALL animations: every replacement track and every
@@ -62350,10 +62348,11 @@ local function stopConflictingReplacementTracks(animator, incomingSlot, incoming
     elseif incomingSlot == "Equip" then
         stopAnimatorReplacementTracks(animator)
     elseif incomingSlot == "Idle" then
-        -- An incoming Idle must NEVER cancel an action animation.
-        -- Only clear a previous Idle replacement so the new one can take over.
-        -- Shoot / Reload / Reload Empty / Inspect handlers clear Idle when THEY start.
-        stopAnimatorReplacementTracks(animator, { Idle = true })
+        -- Idle stops ALL animations: every replacement track (Equip, Sprint,
+        -- Shoot, Reload, Inspect...) and every native track on this Animator,
+        -- except the incoming source track (the handler stops it itself).
+        stopAnimatorReplacementTracks(animator)
+        stopAllPlayingAnimationTracks(animator, incomingTrack)
     elseif incomingSlot == "Sprint" then
         stopAnimatorReplacementTracks(animator, { Idle = true })
     elseif incomingSlot == "Inspect" then
@@ -62740,6 +62739,10 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
     end)
     if not ok or not idleTrack then return end
 
+    -- Idle loading cancels every other animation still playing on this Animator.
+    stopAnimatorReplacementTracks(animator)
+    stopAllPlayingAnimationTracks(animator, idleTrack)
+
     allowedReplacementTracks[idleTrack] = true
     idleTrack.Priority = priority or Enum.AnimationPriority.Idle
     idleTrack.Looped = true
@@ -62753,7 +62756,6 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
             if next(current) == nil then activeReplacementTracks[animator] = nil end
         end
     end)
-
     idleTrack:Play(0.1, 1, idleSpeed)
 end
 
@@ -62900,7 +62902,7 @@ local function watchWeaponAnimator(animator, firstPerson)
             existingTracks[sourceId] = nil
         end
 
-        -- Idle stops Shoot / Reload / Reload Empty / Inspect (see
+        -- Idle stops everything; Shoot / Reload stop everything too (see
         -- stopConflictingReplacementTracks).
         stopConflictingReplacementTracks(animator, replacementSlot, track)
         local tracks = activeReplacementTracks[animator]
@@ -62971,9 +62973,9 @@ local function watchWeaponAnimator(animator, firstPerson)
             replacementTrack.Looped = looped
         end
         replacementTrack:Play(0.1, 1, speed)
-        if STOP_ALL_ACTION_SLOTS[replacementSlot] then
-            -- Catch anything the game started in the same frame as the shot
-            -- or reload, after our first sweep already ran.
+        if STOP_ALL_ACTION_SLOTS[replacementSlot] or replacementSlot == "Idle" then
+            -- Catch anything the game started in the same frame as the shot,
+            -- reload, or idle, after our first sweep already ran.
             task.defer(function()
                 stopAllPlayingAnimationTracks(animator, replacementTrack)
             end)
