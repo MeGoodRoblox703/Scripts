@@ -62338,8 +62338,7 @@ local function stopAllPlayingAnimationTracks(animator, exceptTrack)
     end
 end
 
--- When idle loads, it stops ONLY these slots (not Equip, Sprint, or anything else).
-local IDLE_STOPS_SLOTS = { Shoot = true, Reload = true, ["Reload Empty"] = true, Inspect = true }
+-- Idle is cleared by action handlers, never the other way around.
 
 local function stopConflictingReplacementTracks(animator, incomingSlot, incomingTrack)
     if incomingSlot == "Shoot" or incomingSlot == "Reload" or incomingSlot == "Reload Empty" then
@@ -62351,9 +62350,10 @@ local function stopConflictingReplacementTracks(animator, incomingSlot, incoming
     elseif incomingSlot == "Equip" then
         stopAnimatorReplacementTracks(animator)
     elseif incomingSlot == "Idle" then
-        -- Idle only stops Shoot / Reload / Reload Empty / Inspect, then plays.
-        -- Everything else (Equip, Sprint, native tracks) is left alone.
-        stopAnimatorReplacementTracks(animator, IDLE_STOPS_SLOTS)
+        -- An incoming Idle must NEVER cancel an action animation.
+        -- Only clear a previous Idle replacement so the new one can take over.
+        -- Shoot / Reload / Reload Empty / Inspect handlers clear Idle when THEY start.
+        stopAnimatorReplacementTracks(animator, { Idle = true })
     elseif incomingSlot == "Sprint" then
         stopAnimatorReplacementTracks(animator, { Idle = true })
     elseif incomingSlot == "Inspect" then
