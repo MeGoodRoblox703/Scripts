@@ -62346,9 +62346,8 @@ local function stopConflictingReplacementTracks(animator, incomingSlot, incoming
     elseif incomingSlot == "Equip" or incomingSlot == "Reload" or incomingSlot == "Reload Empty" then
         stopAnimatorReplacementTracks(animator)
     elseif incomingSlot == "Idle" then
-        -- When an idle animation is requested, stop every other animation
-        -- on this Animator while preserving the incoming idle source track
-        -- until its replacement has loaded.
+        -- Idle takes over completely: stop every active replacement and
+        -- every playing animation except the incoming source track.
         stopAnimatorReplacementTracks(animator)
         stopAllPlayingAnimationTracks(animator, incomingTrack)
     elseif incomingSlot == "Sprint" then
@@ -62689,8 +62688,8 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
         end
     end
 
-    -- Idle is the final fallback: clear every replacement and every native
-    -- animation still playing before starting the configured idle.
+    -- Idle is the final fallback: it must take over completely after an
+    -- action ends, clearing any remaining replacement and native tracks.
     stopAnimatorReplacementTracks(animator)
     stopAllPlayingAnimationTracks(animator)
 
@@ -62912,6 +62911,14 @@ local function watchWeaponAnimator(animator, firstPerson)
             replacementTrack.Looped = looped
         end
         replacementTrack:Play(0.1, 1, speed)
+
+        if replacementSlot == "Idle" then
+            -- Do a second sweep after the replacement starts. This catches
+            -- sprint/shoot/native tracks that were already queued to start
+            -- while the Idle replacement was being loaded.
+            stopAllPlayingAnimationTracks(animator, replacementTrack)
+        end
+
         playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplayName, soundViewModel, replacementSlot or "", replacementTrack)
 
         -- Stop only the exact source track being replaced. Suppress the
