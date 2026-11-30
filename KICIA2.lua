@@ -62688,6 +62688,22 @@ local function isWeaponEquipped(animator, weaponName)
     return animator == firstPerson or animator:IsDescendantOf(firstPerson)
 end
 
+-- Shoot / Reload / Reload Empty "stop all animations". While one of their
+-- replacement tracks is playing, other animations may not start.
+local STOP_ALL_ACTION_SLOTS = { Shoot = true, Reload = true, ["Reload Empty"] = true }
+local function isStopAllActionPlaying(animator)
+    local tracks = activeReplacementTracks[animator]
+    if not tracks then return false end
+    for _, record in pairs(tracks) do
+        if type(record) == "table" and STOP_ALL_ACTION_SLOTS[record.Slot] and record.Track then
+            local playing = false
+            pcall(function() playing = record.Track.IsPlaying end)
+            if playing then return true end
+        end
+    end
+    return false
+end
+
 local function playIdleReplacementIfClear(animator, weaponName, priority)
     -- Never restart idle for a weapon that is no longer equipped.
     if not isWeaponEquipped(animator, weaponName) then return end
@@ -62806,6 +62822,20 @@ local function watchWeaponAnimator(animator, firstPerson)
         if not isWeaponEquipped(animator, weaponName) then return end
         local replacementId, replacementSlot, configuredAnimationSpeed =
             getWeaponAnimationReplacement(weaponName, sourceAnimation.AnimationId)
+
+        -- While Shoot / Reload / Reload Empty is playing, any other animation
+        -- that starts (native, unreplaced, Sprint, Inspect...) is stopped
+        -- immediately. Only another Shoot/Reload, the Idle (which stops them
+        -- by design) and Equip are allowed through.
+        if isStopAllActionPlaying(animator) then
+            local allowed = replacementId ~= nil and (STOP_ALL_ACTION_SLOTS[replacementSlot]
+                or replacementSlot == "Idle" or replacementSlot == "Equip")
+            if not allowed then
+                pcall(function() track:Stop(0.05) end)
+                return
+            end
+        end
+
         if not replacementId then return end
 
         -- A sprint replacement is valid only while the local player is
@@ -62940,6 +62970,13 @@ local function watchWeaponAnimator(animator, firstPerson)
             replacementTrack.Looped = looped
         end
         replacementTrack:Play(0.1, 1, speed)
+        if STOP_ALL_ACTION_SLOTS[replacementSlot] then
+            -- Catch anything the game started in the same frame as the shot
+            -- or reload, after our first sweep already ran.
+            task.defer(function()
+                stopAllPlayingAnimationTracks(animator, replacementTrack)
+            end)
+        end
         playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplayName, soundViewModel, replacementSlot or "", replacementTrack)
 
         -- Stop only the exact source track being replaced. Suppress the
