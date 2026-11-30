@@ -62761,24 +62761,43 @@ local function playIdleReplacementIfClear(animator, weaponName, priority, root)
     if not idleId then return end
     idleSpeed = math.clamp(tonumber(idleSpeed) or 1, 0.1, 5)
 
-    -- Idle stops ALL other animations (replacement and native) the moment it
-    -- tries to load, even if an idle is already running (that one is kept).
-    local existingIdle = nil
+    -- Restarting idle never stops or overrides anything. An idle is already
+    -- active: do not stack another copy.
     local tracks = activeReplacementTracks[animator]
     if tracks then
         for _, record in pairs(tracks) do
             local existingTrack = type(record) == "table" and record.Track or record
             local slot = type(record) == "table" and record.Slot or ""
-            if slot == "Idle" and existingTrack then existingIdle = existingTrack end
+            if slot == "Idle" and existingTrack then return end
         end
     end
-    stopAnimatorReplacementTracks(animator, {
-        Equip = true, Shoot = true, Sprint = true, Reload = true,
-        ["Reload Empty"] = true, Inspect = true,
-    })
-    stopEveryTrack(animator, root, existingIdle and { [existingIdle] = true } or nil)
-    -- An idle is already active; do not stack another copy.
-    if existingIdle then return end
+
+    -- If any other animation is still playing (replacement or native, on this
+    -- Animator or any other Animator in the viewmodel), do nothing and change
+    -- nothing. A native idle track is ignored (same "idle" name test the
+    -- AnimationPlayed handler uses).
+    local animators = { animator }
+    if root then
+        pcall(function()
+            for _, object in ipairs(root:GetDescendants()) do
+                if object:IsA("Animator") and object ~= animator then
+                    table.insert(animators, object)
+                end
+            end
+        end)
+    end
+    for _, a in ipairs(animators) do
+        local okPlaying, playing = pcall(function() return a:GetPlayingAnimationTracks() end)
+        if okPlaying and type(playing) == "table" then
+            for _, t in ipairs(playing) do
+                local isIdleTrack = false
+                pcall(function()
+                    isIdleTrack = string.find(string.lower(tostring(t.Animation.Name)), "idle", 1, true) ~= nil
+                end)
+                if t.IsPlaying and not isIdleTrack then return end
+            end
+        end
+    end
 
     local ok, idleTrack = pcall(function()
         return animator:LoadAnimation(getReplacementAnimation(idleId))
@@ -62799,7 +62818,6 @@ local function playIdleReplacementIfClear(animator, weaponName, priority, root)
         end
     end)
     idleTrack:Play(0.1, 1, idleSpeed)
-    scheduleIdleSweeps(animator, root, idleTrack)
 end
 
 local function watchWeaponAnimator(animator, firstPerson)
