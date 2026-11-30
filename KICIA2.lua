@@ -62690,8 +62690,19 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
         end
     end
 
-    -- Idle only stops Shoot / Reload / Reload Empty / Inspect before starting.
-    stopAnimatorReplacementTracks(animator, IDLE_STOPS_SLOTS)
+    -- Restart must not override anything: if any other replacement
+    -- animation is still playing, do nothing and change nothing.
+    local active = activeReplacementTracks[animator]
+    if active then
+        for _, record in pairs(active) do
+            local otherTrack = type(record) == "table" and record.Track or record
+            if otherTrack then
+                local playing = false
+                pcall(function() playing = otherTrack.IsPlaying end)
+                if playing then return end
+            end
+        end
+    end
 
     local ok, idleTrack = pcall(function()
         return animator:LoadAnimation(getReplacementAnimation(idleId))
@@ -62884,16 +62895,16 @@ local function watchWeaponAnimator(animator, firstPerson)
                 if next(currentTracks) == nil then activeReplacementTracks[animator] = nil end
             end
 
-            -- Return to the configured idle after Equip, Shoot, or Sprint
-            -- finishes, but only when no other action replacement is active.
+            -- Return to the configured idle after Equip, Shoot, Sprint, or
+            -- Reload / Reload Empty finishes. The restart never stops or
+            -- overrides another animation: if any other replacement is still
+            -- active, it does nothing.
             if replacementSlot == "Equip" or replacementSlot == "Shoot"
                 or replacementSlot == "Sprint" or replacementSlot == "Reload"
                 or replacementSlot == "Reload Empty" then
-                -- Both normal and empty reload replacements return to the
-                -- configured REPLACEMENT Idle animation when they finish.
                 task.defer(function()
                     -- Wait one scheduler turn for the stopped track to be
-                    -- removed from Animator:GetPlayingAnimationTracks().
+                    -- removed from the active tracks.
                     playIdleReplacementIfClear(animator, weaponName, priority)
                 end)
             end
