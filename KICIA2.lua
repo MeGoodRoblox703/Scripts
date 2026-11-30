@@ -62351,9 +62351,11 @@ local function stopConflictingReplacementTracks(animator, incomingSlot, incoming
     elseif incomingSlot == "Equip" then
         stopAnimatorReplacementTracks(animator)
     elseif incomingSlot == "Idle" then
-        -- Idle only stops Shoot / Reload / Reload Empty / Inspect, then plays.
-        -- Everything else (Equip, Sprint, native tracks) is left alone.
-        stopAnimatorReplacementTracks(animator, IDLE_STOPS_SLOTS)
+        -- When an idle animation is requested, stop every other animation
+        -- on this Animator (replacement and native) while preserving the
+        -- incoming idle source track until its replacement has loaded.
+        stopAnimatorReplacementTracks(animator)
+        stopAllPlayingAnimationTracks(animator, incomingTrack)
     elseif incomingSlot == "Sprint" then
         stopAnimatorReplacementTracks(animator, { Idle = true })
     elseif incomingSlot == "Inspect" then
