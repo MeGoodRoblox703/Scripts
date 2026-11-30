@@ -62351,29 +62351,27 @@ local function stopConflictingReplacementTracks(animator, incomingSlot, incoming
     elseif incomingSlot == "Equip" then
         stopAnimatorReplacementTracks(animator)
     elseif incomingSlot == "Idle" then
-        -- If another animation is already playing when Idle arrives (for
-        -- example Sprint), let Idle yield to it. Do not sweep/stop the
-        -- Animator's tracks in that case.
-        local hasPreviousAnimation = false
-        local ok, playingTracks = pcall(function()
-            return animator:GetPlayingAnimationTracks()
-        end)
-
-        if ok and type(playingTracks) == "table" then
-            for _, playingTrack in ipairs(playingTracks) do
-                if playingTrack ~= incomingTrack then
+        -- The one exception is Sprint: if its replacement is still active
+        -- when Idle arrives, let Sprint continue instead of interrupting it.
+        -- Any other animation should still be stopped by Idle as usual.
+        local sprintIsPlaying = false
+        local tracks = activeReplacementTracks[animator]
+        if tracks then
+            for _, record in pairs(tracks) do
+                local replacementTrack = type(record) == "table" and record.Track or record
+                local slot = type(record) == "table" and record.Slot or ""
+                if slot == "Sprint" and replacementTrack then
                     local playing = false
-                    pcall(function() playing = playingTrack.IsPlaying end)
+                    pcall(function() playing = replacementTrack.IsPlaying end)
                     if playing then
-                        hasPreviousAnimation = true
+                        sprintIsPlaying = true
                         break
                     end
                 end
             end
         end
 
-        if not hasPreviousAnimation then
-            -- Idle starting on its own keeps the original stop-all behavior.
+        if not sprintIsPlaying then
             stopAnimatorReplacementTracks(animator)
             stopAllPlayingAnimationTracks(animator, incomingTrack)
         end
