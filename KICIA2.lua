@@ -62338,25 +62338,9 @@ local function stopAllPlayingAnimationTracks(animator, exceptTrack)
     end
 end
 
--- Remember the previous SOURCE animation slot for each Animator.
--- Idle is passive only when the immediately preceding source animation was
--- one of these slots. No time window or Stopped-event heuristic is used.
-local lastIncomingSourceSlot = setmetatable({}, { __mode = "k" })
-local IDLE_PASSIVE_AFTER_ACTIONS = {
-    Equip = true,
-    Shoot = true,
-    Reload = true,
-    ["Reload Empty"] = true,
-    Sprint = true,
-}
-
--- Idle is a full animation reset except when it follows one of the actions above.
--- every other replacement track and every native track on this Animator.
--- The incoming source track is excluded here because the handler stops it
--- immediately after the replacement track has successfully started.
-local function stopConflictingReplacementTracks(animator, incomingSlot, incomingTrack, previousSourceSlot)
-    -- Return whether the deferred cleanup pass should also run. Idle's first
-    -- pass and its deferred pass must use the same decision.
+-- Idle is an absolute takeover: when it begins loading, every other
+-- replacement and native animation on this weapon Animator is stopped.
+local function stopConflictingReplacementTracks(animator, incomingSlot, incomingTrack)
     if incomingSlot == "Shoot" or incomingSlot == "Reload" or incomingSlot == "Reload Empty" then
         -- Shoot and Reload stop ALL animations: every replacement track and every
         -- native track on this Animator (except the incoming source track,
@@ -62366,22 +62350,14 @@ local function stopConflictingReplacementTracks(animator, incomingSlot, incoming
     elseif incomingSlot == "Equip" then
         stopAnimatorReplacementTracks(animator)
     elseif incomingSlot == "Idle" then
-        -- Preserve the preceding action only when it was literally the last
-        -- source animation observed. Any intervening animation invalidates it.
-        if IDLE_PASSIVE_AFTER_ACTIONS[previousSourceSlot] then
-            return false
-        end
-
+        -- No exceptions: clear every custom replacement and every native track.
         stopAnimatorReplacementTracks(animator)
         stopAllPlayingAnimationTracks(animator, incomingTrack)
-        return true
     elseif incomingSlot == "Sprint" then
         stopAnimatorReplacementTracks(animator, { Idle = true })
     elseif incomingSlot == "Inspect" then
         stopAnimatorReplacementTracks(animator, { Sprint = true, Idle = true })
     end
-
-    return false
 end
 
 local activeWeaponSounds = {}
@@ -62744,19 +62720,35 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
         end
     end
 
-    -- Restart must not override anything: if any other replacement
-    -- animation is still playing, do nothing and change nothing.
-    local active = activeReplacementTracks[animator]
-    if active then
-        for _, record in pairs(active) do
-            local otherTrack = type(record) == "table" and record.Track or record
-            if otherTrack then
+    -- Do not let an automatically-started idle interrupt a protected action.
+    -- This matters when the idle callback races with Sprint / Equip / Shoot /
+    -- Reload stopping (or when the game starts one of those tracks that same
+    -- frame). Once those actions have ended, idle may take over normally.
+    local protectedSlots = {
+        Sprint = true,
+        Equip = true,
+        Shoot = true,
+        Reload = true,
+        ["Reload Empty"] = true,
+    }
+    local currentTracks = activeReplacementTracks[animator]
+    if currentTracks then
+        for _, record in pairs(currentTracks) do
+            if type(record) == "table" and protectedSlots[record.Slot] and record.Track then
                 local playing = false
-                pcall(function() playing = otherTrack.IsPlaying end)
-                if playing then return end
+                pcall(function() playing = record.Track.IsPlaying end)
+                if playing then
+                    return
+                end
             end
         end
     end
+
+    -- If an unrelated animation is still active when idle loads, idle is
+    -- allowed to cancel it. The protected action check above prevents this
+    -- cleanup from wiping Sprint / Equip / Shoot / Reload animations.
+    stopAnimatorReplacementTracks(animator)
+    stopAllPlayingAnimationTracks(animator)
 
     local ok, idleTrack = pcall(function()
         return animator:LoadAnimation(getReplacementAnimation(idleId))
@@ -62776,11 +62768,6 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
             if next(current) == nil then activeReplacementTracks[animator] = nil end
         end
     end)
-
-    -- This is an automatic return to idle after another animation finished
-    -- (for example Sprint). It must be passive: do not stop or interfere with
-    -- any other animation tracks. The direct Idle replacement path above
-    -- retains its full-stop behavior.
     idleTrack:Play(0.1, 1, idleSpeed)
 end
 
@@ -62850,9 +62837,6 @@ local function watchWeaponAnimator(animator, firstPerson)
         if not isWeaponEquipped(animator, weaponName) then return end
         local replacementId, replacementSlot, configuredAnimationSpeed =
             getWeaponAnimationReplacement(weaponName, sourceAnimation.AnimationId)
-
-        local previousSourceSlot = lastIncomingSourceSlot[animator]
-        lastIncomingSourceSlot[animator] = replacementId and replacementSlot or "__Other"
 
         -- While Shoot / Reload / Reload Empty is playing, any other animation
         -- that starts (native, unreplaced, Sprint, Inspect...) is stopped
@@ -62930,11 +62914,9 @@ local function watchWeaponAnimator(animator, firstPerson)
             existingTracks[sourceId] = nil
         end
 
-        -- Idle normally clears every other animation, but an Idle arriving
-        -- just after Equip / Shoot / Reload / Sprint must remain passive.
-        -- Keep this decision for the deferred cleanup pass too.
-        local shouldStopOtherTracks =
-            stopConflictingReplacementTracks(animator, replacementSlot, track, previousSourceSlot)
+        -- Idle stops Shoot / Reload / Reload Empty / Inspect (see
+        -- stopConflictingReplacementTracks).
+        stopConflictingReplacementTracks(animator, replacementSlot, track)
         local tracks = activeReplacementTracks[animator]
         if not tracks then
             tracks = {}
@@ -62951,12 +62933,11 @@ local function watchWeaponAnimator(animator, firstPerson)
         if not ok or not replacementTrack then return end
 
         allowedReplacementTracks[replacementTrack] = true
-        local replacementRecord = {
+        tracks[sourceId] = {
             Track = replacementTrack,
             Slot = replacementSlot or "",
             BaseSpeed = replacementSlot == "Sprint" and baseSpeed or nil
         }
-        tracks[sourceId] = replacementRecord
         -- If the original/source track ends naturally, stop its replacement.
         -- Disconnect this listener BEFORE intentionally stopping the source
         -- below; Stopped can fire asynchronously, after a boolean guard has
@@ -63004,12 +62985,9 @@ local function watchWeaponAnimator(animator, firstPerson)
             replacementTrack.Looped = looped
         end
         replacementTrack:Play(0.1, 1, speed)
-        if STOP_ALL_ACTION_SLOTS[replacementSlot]
-            or (replacementSlot == "Idle" and shouldStopOtherTracks) then
-            -- Catch anything the game started in the same frame as the shot,
-            -- reload, or a normal Idle after our first sweep already ran.
-            -- Never run this second sweep for Idle immediately after one of
-            -- the protected actions; that would cancel the action anyway.
+        if STOP_ALL_ACTION_SLOTS[replacementSlot] then
+            -- Catch anything the game started in the same frame as the shot
+            -- or reload, after our first sweep already ran.
             task.defer(function()
                 stopAllPlayingAnimationTracks(animator, replacementTrack)
             end)
