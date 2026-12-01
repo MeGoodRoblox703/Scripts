@@ -62294,66 +62294,73 @@ local function getWeaponAnimationReplacement(weaponName, animationId)
 end
 
 
--- Diagnostic: print every Animation instance currently inside the first-person
--- viewmodel. This is intentionally read-only and does not change any animations.
+-- Diagnostic: continuously scan every descendant of the active first-person viewmodel.
+-- Each Animation is printed once when first found, and printed again if its name,
+-- AnimationId, or path changes. This scanner is read-only.
+local ANIMATION_SCAN_INTERVAL = 1
+local animationScannerSeen = setmetatable({}, { __mode = "k" })
+local lastScannerRoot = nil
+local lastScannerWarning = nil
+
 local function scanFirstPersonViewModelAnimations()
     local viewModels = workspace:FindFirstChild("ViewModels")
-    if not viewModels then
-        warn("[Animation Scanner] workspace.ViewModels not found")
-        return
-    end
+    local firstPerson = viewModels and viewModels:FindFirstChild("FirstPerson")
 
-    local firstPerson = viewModels:FindFirstChild("FirstPerson")
     if not firstPerson then
-        warn("[Animation Scanner] workspace.ViewModels.FirstPerson not found")
+        if lastScannerWarning ~= "missing" then
+            warn("[Animation Scanner] Waiting for workspace.ViewModels.FirstPerson")
+            lastScannerWarning = "missing"
+        end
+        lastScannerRoot = nil
         return
     end
 
-    print("========== VIEWMODEL ANIMATION SCAN ==========")
-    local count = 0
+    if firstPerson ~= lastScannerRoot then
+        lastScannerRoot = firstPerson
+        lastScannerWarning = nil
+        print("[Animation Scanner] Now monitoring:", firstPerson:GetFullName())
+    end
 
+    local count = 0
     for _, descendant in ipairs(firstPerson:GetDescendants()) do
         if descendant:IsA("Animation") then
             count += 1
-            print(
-                "[Animation Found]",
-                "Name:", descendant.Name,
-                "AnimationId:", descendant.AnimationId,
-                "Path:", descendant:GetFullName()
-            )
+            local animationId = descendant.AnimationId
+            local name = descendant.Name
+            local path = descendant:GetFullName()
+            local signature = name .. "|" .. animationId .. "|" .. path
+
+            if animationScannerSeen[descendant] ~= signature then
+                local previouslySeen = animationScannerSeen[descendant] ~= nil
+                animationScannerSeen[descendant] = signature
+                print(
+                    previouslySeen and "[Animation Scanner] Animation changed:" or "[Animation Scanner] Animation found:",
+                    "Name:", name,
+                    "AnimationId:", animationId,
+                    "Path:", path
+                )
+            end
         end
     end
 
-    print("========== SCAN COMPLETE ==========")
-    print("[Animation Scanner] Total Animation instances:", count)
+    -- A compact heartbeat confirms the scan is still running without flooding
+    -- the console with the same Animation entries every second.
+    local now = os.clock()
+    if not scanFirstPersonViewModelAnimations.lastSummary or now - scanFirstPersonViewModelAnimations.lastSummary >= 10 then
+        scanFirstPersonViewModelAnimations.lastSummary = now
+        print("[Animation Scanner] Continuous scan active | Animations currently found:", count)
+    end
 end
 
--- Run once when this script initializes.
-task.defer(scanFirstPersonViewModelAnimations)
-
--- Also scan newly equipped/replaced viewmodels so animations added after startup
--- are visible in the console.
-local function watchFirstPersonViewModel()
-    local viewModels = workspace:FindFirstChild("ViewModels")
-    if not viewModels then return end
-
-    local firstPerson = viewModels:FindFirstChild("FirstPerson")
-    if not firstPerson then return end
-
-    firstPerson.DescendantAdded:Connect(function(descendant)
-        if descendant:IsA("Animation") then
-            print(
-                "[Animation Scanner] New Animation added:",
-                "Name:", descendant.Name,
-                "AnimationId:", descendant.AnimationId,
-                "Path:", descendant:GetFullName()
-            )
+task.spawn(function()
+    while true do
+        local ok, err = pcall(scanFirstPersonViewModelAnimations)
+        if not ok then
+            warn("[Animation Scanner] Scan error:", err)
         end
-    end)
-end
-
-task.defer(watchFirstPersonViewModel)
-
+        task.wait(ANIMATION_SCAN_INTERVAL)
+    end
+end)
 
 local replacementAnimationCache = {}
 local allowedReplacementTracks = setmetatable({}, { __mode = "k" })
