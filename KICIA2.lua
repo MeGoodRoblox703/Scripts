@@ -62417,6 +62417,26 @@ local function stopAllWeaponModelAnimationTracks(animator, exceptTrack)
     end
 end
 
+-- Stop every animation under a specific cached viewmodel reference. This is
+-- deliberately based on the original Instance, not a fresh name lookup, so a
+-- newly equipped model cannot redirect cleanup to the wrong weapon.
+local function stopAllAnimationsInsideViewModel(viewModel)
+    if not viewModel then return end
+    local animators = {}
+    if viewModel:IsA("Animator") then
+        table.insert(animators, viewModel)
+    end
+    for _, descendant in ipairs(viewModel:GetDescendants()) do
+        if descendant:IsA("Animator") then
+            table.insert(animators, descendant)
+        end
+    end
+    for _, targetAnimator in ipairs(animators) do
+        stopAnimatorReplacementTracks(targetAnimator)
+        stopAllPlayingAnimationTracks(targetAnimator)
+    end
+end
+
 -- Idle is the one absolute takeover: when it begins loading, every other
 -- replacement and native animation on the weapon model is stopped.
 local function stopConflictingReplacementTracks(animator, incomingSlot, incomingTrack)
@@ -62851,6 +62871,17 @@ local function watchWeaponAnimator(animator, firstPerson)
     -- once unequipped, its ancestry may already be gone when the event fires.
     local trackedWeaponName, trackedSkinName, trackedViewModel =
         getWeaponNameForAnimator(animator, firstPerson)
+    -- Remember the exact original viewmodel location and name at registration.
+    -- If that instance is renamed, or a differently named model takes its
+    -- place under the same parent, clear animations from the ORIGINAL model.
+    local originalViewModelName = trackedViewModel and trackedViewModel.Name or nil
+    local originalViewModelParent = trackedViewModel and trackedViewModel.Parent or nil
+    local viewModelIdentityInvalidated = false
+    local function stopOriginalViewModelAnimations()
+        if viewModelIdentityInvalidated then return end
+        viewModelIdentityInvalidated = true
+        stopAllAnimationsInsideViewModel(trackedViewModel)
+    end
     local trackedSoundKey = trackedWeaponName and trackedSkinName
         and (tostring(trackedWeaponName) .. "|" .. tostring(trackedSkinName)) or nil
     local cleanedUp = false
@@ -62867,11 +62898,29 @@ local function watchWeaponAnimator(animator, firstPerson)
     -- Watch the viewmodel itself as well as the Animator. In some game builds
     -- the Animator remains parented while its model is removed/reparented.
     if trackedViewModel then
+        trackedViewModel:GetPropertyChangedSignal("Name"):Connect(function()
+            if trackedViewModel.Name ~= originalViewModelName then
+                stopOriginalViewModelAnimations()
+            end
+        end)
+
+        -- If another Model replaces the original at its remembered parent
+        -- location, stop tracks on the cached original reference only.
+        if originalViewModelParent then
+            originalViewModelParent.ChildAdded:Connect(function(child)
+                if child ~= trackedViewModel and child:IsA("Model")
+                    and child.Name ~= originalViewModelName then
+                    stopOriginalViewModelAnimations()
+                end
+            end)
+        end
+
         trackedViewModel.AncestryChanged:Connect(function()
             -- A viewmodel is often reparented directly instead of being
             -- destroyed. Treat leaving the active first-person root as
             -- unequipping, even when the new Parent is not nil.
             if not trackedViewModel:IsDescendantOf(firstPerson) then
+                stopOriginalViewModelAnimations()
                 onViewModelRemoved()
             end
         end)
