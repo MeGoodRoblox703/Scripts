@@ -62355,6 +62355,8 @@ local IDLE_PASSIVE_AFTER_ACTIONS = {
 -- The incoming source track is excluded here because the handler stops it
 -- immediately after the replacement track has successfully started.
 local function stopConflictingReplacementTracks(animator, incomingSlot, incomingTrack)
+    -- Return whether the deferred cleanup pass should also run. Idle's first
+    -- pass and its deferred pass must use the same decision.
     if incomingSlot == "Shoot" or incomingSlot == "Reload" or incomingSlot == "Reload Empty" then
         -- Shoot and Reload stop ALL animations: every replacement track and every
         -- native track on this Animator (except the incoming source track,
@@ -62365,22 +62367,25 @@ local function stopConflictingReplacementTracks(animator, incomingSlot, incoming
         stopAnimatorReplacementTracks(animator)
     elseif incomingSlot == "Idle" then
         local completedAt = recentIdleActionCompletion[animator]
-        local isImmediatelyAfterAction = completedAt
+        local isImmediatelyAfterAction = completedAt ~= nil
             and (os.clock() - completedAt) <= IDLE_ACTION_GRACE_PERIOD
 
-        -- Consume the exception once. Idle after Equip / Shoot / Reload /
-        -- Sprint must not interrupt anything; all other Idle loads remain
-        -- a full reset.
-        recentIdleActionCompletion[animator] = nil
-        if not isImmediatelyAfterAction then
-            stopAnimatorReplacementTracks(animator)
-            stopAllPlayingAnimationTracks(animator, incomingTrack)
+        -- Do not consume this marker here. The same decision must remain valid
+        -- for the deferred cleanup after the replacement has started.
+        if isImmediatelyAfterAction then
+            return false
         end
+
+        stopAnimatorReplacementTracks(animator)
+        stopAllPlayingAnimationTracks(animator, incomingTrack)
+        return true
     elseif incomingSlot == "Sprint" then
         stopAnimatorReplacementTracks(animator, { Idle = true })
     elseif incomingSlot == "Inspect" then
         stopAnimatorReplacementTracks(animator, { Sprint = true, Idle = true })
     end
+
+    return false
 end
 
 local activeWeaponSounds = {}
@@ -62926,9 +62931,11 @@ local function watchWeaponAnimator(animator, firstPerson)
             existingTracks[sourceId] = nil
         end
 
-        -- Idle stops Shoot / Reload / Reload Empty / Inspect (see
-        -- stopConflictingReplacementTracks).
-        stopConflictingReplacementTracks(animator, replacementSlot, track)
+        -- Idle normally clears every other animation, but an Idle arriving
+        -- just after Equip / Shoot / Reload / Sprint must remain passive.
+        -- Keep this decision for the deferred cleanup pass too.
+        local shouldStopOtherTracks =
+            stopConflictingReplacementTracks(animator, replacementSlot, track)
         local tracks = activeReplacementTracks[animator]
         if not tracks then
             tracks = {}
@@ -62985,9 +62992,6 @@ local function watchWeaponAnimator(animator, firstPerson)
                     -- Wait one scheduler turn for the stopped track to be
                     -- removed from the active tracks.
                     playIdleReplacementIfClear(animator, weaponName, priority)
-                    -- Automatic idle return after these actions is passive;
-                    -- don't let its exception leak into a later unrelated Idle.
-                    recentIdleActionCompletion[animator] = nil
                 end)
             end
         end)
@@ -63004,9 +63008,12 @@ local function watchWeaponAnimator(animator, firstPerson)
             replacementTrack.Looped = looped
         end
         replacementTrack:Play(0.1, 1, speed)
-        if STOP_ALL_ACTION_SLOTS[replacementSlot] or replacementSlot == "Idle" then
+        if STOP_ALL_ACTION_SLOTS[replacementSlot]
+            or (replacementSlot == "Idle" and shouldStopOtherTracks) then
             -- Catch anything the game started in the same frame as the shot,
-            -- reload, or idle after our first sweep already ran.
+            -- reload, or a normal Idle after our first sweep already ran.
+            -- Never run this second sweep for Idle immediately after one of
+            -- the protected actions; that would cancel the action anyway.
             task.defer(function()
                 stopAllPlayingAnimationTracks(animator, replacementTrack)
             end)
