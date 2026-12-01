@@ -62315,13 +62315,13 @@ local function getReplacementAnimation(replacementId)
     return animation
 end
 
-local function stopAnimatorReplacementTracks(animator, slotsToStop)
+local function stopAnimatorReplacementTracks(animator, slotsToStop, exceptTrack)
     local tracks = activeReplacementTracks[animator]
     if not tracks then return end
     for sourceId, record in pairs(tracks) do
         local replacementTrack = type(record) == "table" and record.Track or record
         local slot = type(record) == "table" and record.Slot or ""
-        if not slotsToStop or slotsToStop[slot] then
+        if replacementTrack ~= exceptTrack and (not slotsToStop or slotsToStop[slot]) then
             if replacementTrack then pcall(function() replacementTrack:Stop(0.05) end) end
             tracks[sourceId] = nil
         end
@@ -62989,6 +62989,22 @@ local function watchWeaponAnimator(animator, firstPerson)
             replacementTrack.Looped = looped
         end
         replacementTrack:Play(0.1, 1, speed)
+
+        -- Idle must perform its takeover every time it is played, not just
+        -- on the first Idle event. Do a second sweep after the replacement
+        -- has started so tracks created in the same frame cannot survive.
+        -- When Idle follows Sprint, deliberately preserve every other track.
+        if replacementSlot == "Idle" and not idleAfterSprint then
+            stopAnimatorReplacementTracks(animator, nil, replacementTrack)
+            stopAllPlayingAnimationTracks(animator, replacementTrack)
+            task.defer(function()
+                if replacementTrack.IsPlaying then
+                    stopAnimatorReplacementTracks(animator, nil, replacementTrack)
+                    stopAllPlayingAnimationTracks(animator, replacementTrack)
+                end
+            end)
+        end
+
         if STOP_ALL_ACTION_SLOTS[replacementSlot] then
             -- Catch anything the game started in the same frame as the shot
             -- or reload, after our first sweep already ran.
