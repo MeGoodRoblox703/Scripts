@@ -62792,7 +62792,22 @@ local function watchWeaponAnimator(animator, firstPerson)
         replacementSlot = normalizeWeaponAnimationSlot(replacementSlot)
         if not replacementId then
             if replacementSlot == "Reload" or replacementSlot == "Reload Empty" then
+                -- The native reload is still playing when no custom reload
+                -- replacement is configured. Wait for that source track to
+                -- finish before returning to the configured idle.
                 stopConflictingReplacementTracks(animator, replacementSlot)
+                local reloadWeaponName = weaponName
+                local reloadPriority = track.Priority
+                local reloadStoppedConnection
+                reloadStoppedConnection = track.Stopped:Connect(function()
+                    if reloadStoppedConnection then
+                        reloadStoppedConnection:Disconnect()
+                        reloadStoppedConnection = nil
+                    end
+                    task.defer(function()
+                        playIdleReplacementIfClear(animator, reloadWeaponName, reloadPriority)
+                    end)
+                end)
             end
             return
         end
