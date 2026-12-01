@@ -62311,14 +62311,14 @@ local function getReplacementAnimation(replacementId)
     return animation
 end
 
-local function stopAnimatorReplacementTracks(animator, slotsToStop)
+local function stopAnimatorReplacementTracks(animator, slotsToStop, exceptTrack)
     local tracks = activeReplacementTracks[animator]
     if not tracks then return end
     for sourceId, record in pairs(tracks) do
         local replacementTrack = type(record) == "table" and record.Track or record
         local slot = type(record) == "table" and record.Slot or ""
-        if not slotsToStop or slotsToStop[slot] then
-            if replacementTrack then pcall(function() replacementTrack:Stop(0.05) end) end
+        if replacementTrack ~= exceptTrack and (not slotsToStop or slotsToStop[slot]) then
+            if replacementTrack then pcall(function() replacementTrack:Stop(0) end) end
             tracks[sourceId] = nil
         end
     end
@@ -62960,6 +62960,22 @@ local function watchWeaponAnimator(animator, firstPerson)
             replacementTrack.Looped = looped
         end
         replacementTrack:Play(0.1, 1, speed)
+
+        if replacementSlot == "Idle" then
+            -- Idle is the final authority: sweep again AFTER the idle track
+            -- has started, so any replacement/native track that raced the
+            -- initial AnimationPlayed callback is removed too. Preserve only
+            -- this exact idle replacement track.
+            stopAnimatorReplacementTracks(animator, nil, replacementTrack)
+            stopAllPlayingAnimationTracks(animator, replacementTrack)
+            task.defer(function()
+                if replacementTrack.IsPlaying then
+                    stopAnimatorReplacementTracks(animator, nil, replacementTrack)
+                    stopAllPlayingAnimationTracks(animator, replacementTrack)
+                end
+            end)
+        end
+
         if STOP_ALL_ACTION_SLOTS[replacementSlot] then
             -- Catch anything the game started in the same frame as the shot
             -- or reload, after our first sweep already ran.
