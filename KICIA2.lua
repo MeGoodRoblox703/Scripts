@@ -62294,74 +62294,108 @@ local function getWeaponAnimationReplacement(weaponName, animationId)
 end
 
 
--- Diagnostic: continuously scan every descendant of the active first-person viewmodel.
--- Each Animation is printed once when first found, and printed again if its name,
--- AnimationId, or path changes. This scanner is read-only.
-local ANIMATION_SCAN_INTERVAL = 1
-local animationScannerSeen = setmetatable({}, { __mode = "k" })
-local lastScannerRoot = nil
-local lastScannerWarning = nil
-local lastScannerSummary = 0
+-- Diagnostic: event-driven first-person viewmodel Animation monitor.
+-- This version does not repeatedly call GetDescendants or use a scan-summary timer.
+-- It scans once when a FirstPerson root appears, then reacts to descendants being
+-- added and to Animation names / AnimationIds changing. It is read-only.
+local animationScannerWatched = setmetatable({}, { __mode = "k" })
+local animationScannerRoot = nil
+local animationScannerConnections = {}
 
-local function scanFirstPersonViewModelAnimations()
-    local viewModels = workspace:FindFirstChild("ViewModels")
-    local firstPerson = viewModels and viewModels:FindFirstChild("FirstPerson")
-
-    if not firstPerson then
-        if lastScannerWarning ~= "missing" then
-            warn("[Animation Scanner] Waiting for workspace.ViewModels.FirstPerson")
-            lastScannerWarning = "missing"
-        end
-        lastScannerRoot = nil
+local function printViewmodelAnimation(animation, reason)
+    if not animation or not animation:IsA("Animation") then
         return
     end
 
-    if firstPerson ~= lastScannerRoot then
-        lastScannerRoot = firstPerson
-        lastScannerWarning = nil
-        print("[Animation Scanner] Now monitoring:", firstPerson:GetFullName())
-    end
+    local ok, name, animationId, path = pcall(function()
+        return animation.Name, animation.AnimationId, animation:GetFullName()
+    end)
 
-    local count = 0
-    for _, descendant in ipairs(firstPerson:GetDescendants()) do
-        if descendant:IsA("Animation") then
-            count += 1
-            local animationId = descendant.AnimationId
-            local name = descendant.Name
-            local path = descendant:GetFullName()
-            local signature = name .. "|" .. animationId .. "|" .. path
-
-            if animationScannerSeen[descendant] ~= signature then
-                local previouslySeen = animationScannerSeen[descendant] ~= nil
-                animationScannerSeen[descendant] = signature
-                print(
-                    previouslySeen and "[Animation Scanner] Animation changed:" or "[Animation Scanner] Animation found:",
-                    "Name:", name,
-                    "AnimationId:", animationId,
-                    "Path:", path
-                )
-            end
-        end
-    end
-
-    -- A compact heartbeat confirms the scan is still running without flooding
-    -- the console with the same Animation entries every second.
-    local now = os.clock()
-    if now - lastScannerSummary >= 10 then
-        lastScannerSummary = now
-        print("[Animation Scanner] Continuous scan active | Animations currently found:", count)
+    if ok then
+        print(
+            "[Animation Scanner] " .. reason,
+            "Name:", name,
+            "AnimationId:", animationId,
+            "Path:", path
+        )
+    else
+        warn("[Animation Scanner] Could not read Animation properties:", name)
     end
 end
 
-print("[Animation Scanner] VERSION CHECK: CONTINUOUS SCANNER FIX 2 ACTIVE")
+local function watchViewmodelAnimation(instance)
+    if not instance:IsA("Animation") or animationScannerWatched[instance] then
+        return
+    end
+
+    animationScannerWatched[instance] = true
+    printViewmodelAnimation(instance, "Animation found:")
+
+    instance:GetPropertyChangedSignal("AnimationId"):Connect(function()
+        printViewmodelAnimation(instance, "AnimationId changed:")
+    end)
+
+    instance:GetPropertyChangedSignal("Name"):Connect(function()
+        printViewmodelAnimation(instance, "Animation renamed:")
+    end)
+
+    instance.AncestryChanged:Connect(function()
+        if animationScannerRoot and instance:IsDescendantOf(animationScannerRoot) then
+            printViewmodelAnimation(instance, "Animation moved:")
+        end
+    end)
+end
+
+local function disconnectAnimationScannerRoot()
+    for _, connection in ipairs(animationScannerConnections) do
+        pcall(function()
+            connection:Disconnect()
+        end)
+    end
+    table.clear(animationScannerConnections)
+    animationScannerRoot = nil
+end
+
+local function attachAnimationScanner()
+    local viewModels = workspace:FindFirstChild("ViewModels")
+    local firstPerson = viewModels and viewModels:FindFirstChild("FirstPerson")
+
+    if firstPerson == animationScannerRoot then
+        return
+    end
+
+    disconnectAnimationScannerRoot()
+
+    if not firstPerson then
+        return
+    end
+
+    animationScannerRoot = firstPerson
+    print("[Animation Scanner] Monitoring viewmodel:", firstPerson:GetFullName())
+
+    -- Initial scan: once per viewmodel root, not once per polling interval.
+    for _, descendant in ipairs(firstPerson:GetDescendants()) do
+        watchViewmodelAnimation(descendant)
+    end
+
+    table.insert(animationScannerConnections, firstPerson.DescendantAdded:Connect(function(descendant)
+        watchViewmodelAnimation(descendant)
+        -- If a whole folder/model was inserted, inspect its existing contents too.
+        for _, child in ipairs(descendant:GetDescendants()) do
+            watchViewmodelAnimation(child)
+        end
+    end))
+end
+
+print("[Animation Scanner] EVENT-DRIVEN VERSION ACTIVE")
 
 task.spawn(function()
     while true do
-        local ok, err = pcall(scanFirstPersonViewModelAnimations)
+        local ok, err = pcall(attachAnimationScanner)
         if not ok then
-            warn("[Animation Scanner] Scan error:", err)
+            warn("[Animation Scanner] Setup error:", tostring(err))
         end
-        task.wait(ANIMATION_SCAN_INTERVAL)
+        task.wait(0.5)
     end
 end)
 
