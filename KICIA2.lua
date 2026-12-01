@@ -62326,14 +62326,24 @@ local function stopAnimatorReplacementTracks(animator, slotsToStop)
 end
 
 local function stopAllPlayingAnimationTracks(animator, exceptTrack)
-    local ok, playingTracks = pcall(function()
-        return animator:GetPlayingAnimationTracks()
-    end)
-    if not ok or type(playingTracks) ~= "table" then return end
+    if not animator then return end
 
-    for _, playingTrack in ipairs(playingTracks) do
-        if playingTrack ~= exceptTrack then
-            pcall(function() playingTrack:Stop(0.05) end)
+    -- Query the Animator itself, not just our replacement tracking table.
+    -- Multiple immediate passes catch tracks that are still being registered
+    -- while another AnimationPlayed callback is running.
+    for pass = 1, 3 do
+        local ok, playingTracks = pcall(function()
+            return animator:GetPlayingAnimationTracks()
+        end)
+        if ok and type(playingTracks) == "table" then
+            for _, playingTrack in ipairs(playingTracks) do
+                if playingTrack ~= exceptTrack then
+                    pcall(function()
+                        playingTrack:Stop(0)
+                        playingTrack:AdjustWeight(0, 0)
+                    end)
+                end
+            end
         end
     end
 end
@@ -62747,6 +62757,8 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
 
     -- Sweep once after Play as well: AnimationPlayed callbacks can start
     -- additional tracks during the same scheduler turn as the idle transition.
+    -- The Animator is the source of truth: stop every other track it reports,
+    -- including replacement tracks that were never entered in our table.
     stopAllPlayingAnimationTracks(animator, idleTrack)
     task.defer(function()
         if idleTrack.IsPlaying then
