@@ -62348,6 +62348,35 @@ local function stopAllPlayingAnimationTracks(animator, exceptTrack)
     end
 end
 
+-- A weapon viewmodel can contain more than one Animator. Clear every Animator
+-- inside the owning weapon model, not just the one that raised the event.
+local function stopAllWeaponModelAnimationTracks(animator, exceptTrack)
+    if not animator then return end
+
+    local viewModels = workspace:FindFirstChild("ViewModels")
+    local firstPerson = viewModels and viewModels:FindFirstChild("FirstPerson")
+    local _, _, weaponModel = getWeaponNameForAnimator(animator, firstPerson)
+    local animators = {}
+
+    if weaponModel then
+        if weaponModel:IsA("Animator") then
+            table.insert(animators, weaponModel)
+        end
+        for _, descendant in ipairs(weaponModel:GetDescendants()) do
+            if descendant:IsA("Animator") then
+                table.insert(animators, descendant)
+            end
+        end
+    else
+        table.insert(animators, animator)
+    end
+
+    for _, targetAnimator in ipairs(animators) do
+        stopAllPlayingAnimationTracks(targetAnimator,
+            targetAnimator == animator and exceptTrack or nil)
+    end
+end
+
 -- Idle is an absolute takeover: when it begins loading, every other
 -- replacement and native animation on this weapon Animator is stopped.
 local function stopConflictingReplacementTracks(animator, incomingSlot, incomingTrack)
@@ -62733,7 +62762,7 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
     -- Idle takes control even when it is started automatically after another
     -- action. Stop every animation first instead of yielding to active tracks.
     stopAnimatorReplacementTracks(animator)
-    stopAllPlayingAnimationTracks(animator)
+    stopAllWeaponModelAnimationTracks(animator)
 
     local ok, idleTrack = pcall(function()
         return animator:LoadAnimation(getReplacementAnimation(idleId))
@@ -62759,10 +62788,10 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
     -- additional tracks during the same scheduler turn as the idle transition.
     -- The Animator is the source of truth: stop every other track it reports,
     -- including replacement tracks that were never entered in our table.
-    stopAllPlayingAnimationTracks(animator, idleTrack)
+    stopAllWeaponModelAnimationTracks(animator, idleTrack)
     task.defer(function()
         if idleTrack.IsPlaying then
-            stopAllPlayingAnimationTracks(animator, idleTrack)
+            stopAllWeaponModelAnimationTracks(animator, idleTrack)
         end
     end)
 end
@@ -62845,6 +62874,7 @@ local function watchWeaponAnimator(animator, firstPerson)
             -- Stop it immediately and remove its tracking record so it cannot
             -- be mistaken for a live action later.
             pcall(function() track:Stop(0) end)
+            stopAllWeaponModelAnimationTracks(animator, activeIdleTrack)
             if activeTracks then
                 for sourceId, record in pairs(activeTracks) do
                     local candidate = type(record) == "table" and record.Track or record
@@ -63044,6 +63074,22 @@ task.spawn(function()
     while true do
         local moving, airborne = getLocalPlayerMovementState()
         for animator, tracks in pairs(activeReplacementTracks) do
+            local activeIdleTrack = nil
+            for _, record in pairs(tracks) do
+                local candidate = type(record) == "table" and record.Track or record
+                if type(record) == "table" and record.Slot == "Idle" and candidate then
+                    local playing = false
+                    pcall(function() playing = candidate.IsPlaying end)
+                    if playing then
+                        activeIdleTrack = candidate
+                        break
+                    end
+                end
+            end
+            if activeIdleTrack then
+                stopAllWeaponModelAnimationTracks(animator, activeIdleTrack)
+            end
+
             for sourceId, record in pairs(tracks) do
                 if type(record) == "table" and record.Slot == "Sprint" then
                     local sprintTrack = record.Track
