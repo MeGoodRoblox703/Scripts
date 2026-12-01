@@ -62417,21 +62417,17 @@ local function stopAllWeaponModelAnimationTracks(animator, exceptTrack)
     end
 end
 
--- Idle is an absolute takeover: when it begins loading, every other
--- replacement and native animation on this weapon Animator is stopped.
+-- Idle is the one absolute takeover: when it begins loading, every other
+-- replacement and native animation on the weapon model is stopped.
 local function stopConflictingReplacementTracks(animator, incomingSlot, incomingTrack)
-    if incomingSlot == "Shoot" or incomingSlot == "Reload" or incomingSlot == "Reload Empty" then
-        -- Shoot and Reload stop ALL animations: every replacement track and every
-        -- native track on this Animator (except the incoming source track,
-        -- which the handler stops itself once the replacement is playing).
+    if incomingSlot == "Idle" then
+        stopAnimatorReplacementTracks(animator, nil, incomingTrack)
+        stopAllWeaponModelAnimationTracks(animator, incomingTrack)
+    elseif incomingSlot == "Shoot" or incomingSlot == "Reload" or incomingSlot == "Reload Empty" then
         stopAnimatorReplacementTracks(animator)
         stopAllPlayingAnimationTracks(animator, incomingTrack)
     elseif incomingSlot == "Equip" then
         stopAnimatorReplacementTracks(animator)
-    elseif incomingSlot == "Idle" then
-        -- No exceptions: clear every custom replacement and every native track.
-        stopAnimatorReplacementTracks(animator)
-        stopAllPlayingAnimationTracks(animator, incomingTrack)
     elseif incomingSlot == "Sprint" then
         stopAnimatorReplacementTracks(animator, { Idle = true })
     elseif incomingSlot == "Inspect" then
@@ -63020,8 +63016,9 @@ local function watchWeaponAnimator(animator, firstPerson)
                 for _, record in pairs(currentTracks) do
                     local activeSlot = type(record) == "table" and record.Slot or ""
                     local activeTrack = type(record) == "table" and record.Track or record
-                    if activeSlot == "Equip" or activeSlot == "Shoot" then
-                        -- Do not substitute sprint while Equip/Shoot is active.
+                    if activeSlot == "Equip" then
+                        -- Equip remains protected, but an active Shoot track
+                        -- must not prevent the movement replacement from loading.
                         return
                     elseif activeSlot == "Sprint" and activeTrack then
                         local isPlaying = false
@@ -63138,11 +63135,21 @@ local function watchWeaponAnimator(animator, firstPerson)
             replacementTrack.Looped = looped
         end
         replacementTrack:Play(0.1, 1, speed)
-        if STOP_ALL_ACTION_SLOTS[replacementSlot] then
-            -- Catch anything the game started in the same frame as the shot
-            -- or reload, after our first sweep already ran.
+        if replacementSlot == "Idle" then
+            -- Idle must be the only animation left whenever it successfully
+            -- loads. Sweep the whole weapon model now and again next frame to
+            -- catch native tracks Rivals may start in the same frame.
+            stopAllWeaponModelAnimationTracks(animator, replacementTrack)
             task.defer(function()
-                stopAllPlayingAnimationTracks(animator, replacementTrack)
+                if replacementTrack.IsPlaying then
+                    stopAllWeaponModelAnimationTracks(animator, replacementTrack)
+                end
+            end)
+        elseif STOP_ALL_ACTION_SLOTS[replacementSlot] then
+            task.defer(function()
+                if replacementTrack.IsPlaying then
+                    stopAllPlayingAnimationTracks(animator, replacementTrack)
+                end
             end)
         end
         playWeaponAnimationSoundEffects(weaponName, skinName, skinDisplayName, soundViewModel, replacementSlot or "", replacementTrack)
