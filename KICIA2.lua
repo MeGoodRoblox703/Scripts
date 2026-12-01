@@ -62301,6 +62301,7 @@ local ANIMATION_SCAN_INTERVAL = 1
 local animationScannerSeen = setmetatable({}, { __mode = "k" })
 local lastScannerRoot = nil
 local lastScannerWarning = nil
+local lastScannerSummary = 0
 
 local function scanFirstPersonViewModelAnimations()
     local viewModels = workspace:FindFirstChild("ViewModels")
@@ -62346,8 +62347,8 @@ local function scanFirstPersonViewModelAnimations()
     -- A compact heartbeat confirms the scan is still running without flooding
     -- the console with the same Animation entries every second.
     local now = os.clock()
-    if not scanFirstPersonViewModelAnimations.lastSummary or now - scanFirstPersonViewModelAnimations.lastSummary >= 10 then
-        scanFirstPersonViewModelAnimations.lastSummary = now
+    if now - lastScannerSummary >= 10 then
+        lastScannerSummary = now
         print("[Animation Scanner] Continuous scan active | Animations currently found:", count)
     end
 end
