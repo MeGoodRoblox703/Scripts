@@ -62311,13 +62311,13 @@ local function getReplacementAnimation(replacementId)
     return animation
 end
 
-local function stopAnimatorReplacementTracks(animator, slotsToStop, exceptTrack)
+local function stopAnimatorReplacementTracks(animator, slotsToStop)
     local tracks = activeReplacementTracks[animator]
     if not tracks then return end
     for sourceId, record in pairs(tracks) do
         local replacementTrack = type(record) == "table" and record.Track or record
         local slot = type(record) == "table" and record.Slot or ""
-        if replacementTrack ~= exceptTrack and (not slotsToStop or slotsToStop[slot]) then
+        if not slotsToStop or slotsToStop[slot] then
             if replacementTrack then pcall(function() replacementTrack:Stop(0.05) end) end
             tracks[sourceId] = nil
         end
@@ -62338,8 +62338,8 @@ local function stopAllPlayingAnimationTracks(animator, exceptTrack)
     end
 end
 
--- Idle is a takeover over other actions, except when the Idle notification
--- arrives after Sprint (filtered in AnimationPlayed below).
+-- Idle is an absolute takeover: when it begins loading, every other
+-- replacement and native animation on this weapon Animator is stopped.
 local function stopConflictingReplacementTracks(animator, incomingSlot, incomingTrack)
     if incomingSlot == "Shoot" or incomingSlot == "Reload" or incomingSlot == "Reload Empty" then
         -- Shoot and Reload stop ALL animations: every replacement track and every
@@ -62350,11 +62350,9 @@ local function stopConflictingReplacementTracks(animator, incomingSlot, incoming
     elseif incomingSlot == "Equip" then
         stopAnimatorReplacementTracks(animator)
     elseif incomingSlot == "Idle" then
-        -- Every recognized Idle attempt is an unconditional takeover.
-        -- Stop every existing replacement and native track, including the
-        -- incoming source track; the configured Idle replacement is loaded next.
+        -- No exceptions: clear every custom replacement and every native track.
         stopAnimatorReplacementTracks(animator)
-        stopAllPlayingAnimationTracks(animator)
+        stopAllPlayingAnimationTracks(animator, incomingTrack)
     elseif incomingSlot == "Sprint" then
         stopAnimatorReplacementTracks(animator, { Idle = true })
     elseif incomingSlot == "Inspect" then
@@ -62722,8 +62720,8 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
         end
     end
 
-    -- Automatic Idle restarts are treated exactly like every other Idle
-    -- attempt, including the one that follows Sprint: clear all tracks first.
+    -- Idle takes control even when it is started automatically after another
+    -- action. Stop every animation first instead of yielding to active tracks.
     stopAnimatorReplacementTracks(animator)
     stopAllPlayingAnimationTracks(animator)
 
@@ -62830,9 +62828,6 @@ local function watchWeaponAnimator(animator, firstPerson)
 
         if not replacementId then return end
 
-        -- There is no Sprint exception: whenever a recognized Idle animation
-        -- attempts to play, it immediately takes over and clears every track.
-
         -- A sprint replacement is valid only while the local player is
         -- actively moving and has a floor beneath them. It must also never
         -- take over while an Equip or Shoot replacement is active.
@@ -62894,8 +62889,8 @@ local function watchWeaponAnimator(animator, firstPerson)
             existingTracks[sourceId] = nil
         end
 
-        -- Idle always triggers the full stop-all sweep, even directly after
-        -- Sprint. Other slots keep their existing conflict rules.
+        -- Idle stops Shoot / Reload / Reload Empty / Inspect (see
+        -- stopConflictingReplacementTracks).
         stopConflictingReplacementTracks(animator, replacementSlot, track)
         local tracks = activeReplacementTracks[animator]
         if not tracks then
@@ -62939,8 +62934,9 @@ local function watchWeaponAnimator(animator, firstPerson)
             end
 
             -- Return to the configured idle after Equip, Shoot, Sprint, or
-            -- Reload / Reload Empty finishes. After Sprint, Idle waits for a
-            -- completely clear Animator and never stops another animation.
+            -- Reload / Reload Empty finishes. The restart never stops or
+            -- overrides another animation: if any other replacement is still
+            -- active, it does nothing.
             if replacementSlot == "Equip" or replacementSlot == "Shoot"
                 or replacementSlot == "Sprint" or replacementSlot == "Reload"
                 or replacementSlot == "Reload Empty" then
@@ -62964,21 +62960,6 @@ local function watchWeaponAnimator(animator, firstPerson)
             replacementTrack.Looped = looped
         end
         replacementTrack:Play(0.1, 1, speed)
-
-        -- Idle performs a second stop-all sweep after it starts, so tracks
-        -- created in the same frame cannot survive. This applies after Sprint
-        -- and to every repeated Idle attempt.
-        if replacementSlot == "Idle" then
-            stopAnimatorReplacementTracks(animator, nil, replacementTrack)
-            stopAllPlayingAnimationTracks(animator, replacementTrack)
-            task.defer(function()
-                if replacementTrack.IsPlaying then
-                    stopAnimatorReplacementTracks(animator, nil, replacementTrack)
-                    stopAllPlayingAnimationTracks(animator, replacementTrack)
-                end
-            end)
-        end
-
         if STOP_ALL_ACTION_SLOTS[replacementSlot] then
             -- Catch anything the game started in the same frame as the shot
             -- or reload, after our first sweep already ran.
