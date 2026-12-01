@@ -62296,9 +62296,11 @@ end
 local replacementAnimationCache = {}
 local allowedReplacementTracks = setmetatable({}, { __mode = "k" })
 local watchedWeaponAnimators = setmetatable({}, { __mode = "k" })
--- Keep replacement tracks by their original animation ID. This allows idle,
--- equip, and other different animations to coexist, while preventing a stale
--- copy of the same animation from stacking on a later equip.
+-- Central local registry of every replacement AnimationTrack created by this
+-- script. Keep a direct reference to each track and its owning Animator so a
+-- stop request never depends only on a source-animation ID lookup.
+local trackedReplacementTracks = setmetatable({}, { __mode = "k" })
+-- Per-Animator slot map used for action/idle decisions and restart behavior.
 local activeReplacementTracks = setmetatable({}, { __mode = "k" })
 
 local function getReplacementAnimation(replacementId)
@@ -62311,14 +62313,40 @@ local function getReplacementAnimation(replacementId)
     return animation
 end
 
-local function stopAnimatorReplacementTracks(animator, slotsToStop)
+local function stopAnimatorReplacementTracks(animator, slotsToStop, exceptTrack)
+    if not animator then return end
+
+    -- Stop from the direct track registry first. This catches every custom
+    -- replacement even if its source-ID entry was replaced or removed.
+    for replacementTrack, ownerAnimator in pairs(trackedReplacementTracks) do
+        if ownerAnimator == animator and replacementTrack ~= exceptTrack then
+            local slot = ""
+            local tracks = activeReplacementTracks[animator]
+            if tracks then
+                for _, record in pairs(tracks) do
+                    local candidate = type(record) == "table" and record.Track or record
+                    if candidate == replacementTrack then
+                        slot = type(record) == "table" and record.Slot or ""
+                        break
+                    end
+                end
+            end
+            if not slotsToStop or slotsToStop[slot] then
+                pcall(function() replacementTrack:Stop(0) end)
+                trackedReplacementTracks[replacementTrack] = nil
+            end
+        end
+    end
+
+    -- Also clear the slot map, including legacy records not in the registry.
     local tracks = activeReplacementTracks[animator]
     if not tracks then return end
     for sourceId, record in pairs(tracks) do
         local replacementTrack = type(record) == "table" and record.Track or record
         local slot = type(record) == "table" and record.Slot or ""
-        if not slotsToStop or slotsToStop[slot] then
-            if replacementTrack then pcall(function() replacementTrack:Stop(0.05) end) end
+        if replacementTrack ~= exceptTrack and (not slotsToStop or slotsToStop[slot]) then
+            if replacementTrack then pcall(function() replacementTrack:Stop(0) end) end
+            trackedReplacementTracks[replacementTrack] = nil
             tracks[sourceId] = nil
         end
     end
@@ -62372,8 +62400,11 @@ local function stopAllWeaponModelAnimationTracks(animator, exceptTrack)
     end
 
     for _, targetAnimator in ipairs(animators) do
-        stopAllPlayingAnimationTracks(targetAnimator,
-            targetAnimator == animator and exceptTrack or nil)
+        local preservedTrack = targetAnimator == animator and exceptTrack or nil
+        -- Stop script-owned tracks by their saved local references, then sweep
+        -- the Animator for native/game-owned tracks as a second layer.
+        stopAnimatorReplacementTracks(targetAnimator, nil, preservedTrack)
+        stopAllPlayingAnimationTracks(targetAnimator, preservedTrack)
     end
 end
 
@@ -62769,6 +62800,7 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
     end)
     if not ok or not idleTrack then return end
 
+    trackedReplacementTracks[idleTrack] = animator
     allowedReplacementTracks[idleTrack] = true
     idleTrack.Priority = priority or Enum.AnimationPriority.Idle
     idleTrack.Looped = true
@@ -62776,6 +62808,7 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
     if not activeReplacementTracks[animator] then activeReplacementTracks[animator] = {} end
     activeReplacementTracks[animator][sourceKey] = { Track = idleTrack, Slot = "Idle" }
     idleTrack.Stopped:Connect(function()
+        trackedReplacementTracks[idleTrack] = nil
         local current = activeReplacementTracks[animator]
         if current and current[sourceKey] and current[sourceKey].Track == idleTrack then
             current[sourceKey] = nil
@@ -62998,6 +63031,7 @@ local function watchWeaponAnimator(animator, firstPerson)
         end)
         if not ok or not replacementTrack then return end
 
+        trackedReplacementTracks[replacementTrack] = animator
         allowedReplacementTracks[replacementTrack] = true
         tracks[sourceId] = {
             Track = replacementTrack,
@@ -63017,6 +63051,7 @@ local function watchWeaponAnimator(animator, firstPerson)
             end
         end)
         replacementTrack.Stopped:Connect(function()
+            trackedReplacementTracks[replacementTrack] = nil
             local currentTracks = activeReplacementTracks[animator]
             local currentRecord = currentTracks and currentTracks[sourceId]
             if currentRecord and (currentRecord == replacementTrack or currentRecord.Track == replacementTrack) then
