@@ -62311,14 +62311,14 @@ local function getReplacementAnimation(replacementId)
     return animation
 end
 
-local function stopAnimatorReplacementTracks(animator, slotsToStop, exceptTrack)
+local function stopAnimatorReplacementTracks(animator, slotsToStop)
     local tracks = activeReplacementTracks[animator]
     if not tracks then return end
     for sourceId, record in pairs(tracks) do
         local replacementTrack = type(record) == "table" and record.Track or record
         local slot = type(record) == "table" and record.Slot or ""
-        if replacementTrack ~= exceptTrack and (not slotsToStop or slotsToStop[slot]) then
-            if replacementTrack then pcall(function() replacementTrack:Stop(0) end) end
+        if not slotsToStop or slotsToStop[slot] then
+            if replacementTrack then pcall(function() replacementTrack:Stop(0.05) end) end
             tracks[sourceId] = nil
         end
     end
@@ -62744,6 +62744,15 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
         end
     end)
     idleTrack:Play(0.1, 1, idleSpeed)
+
+    -- Sweep once after Play as well: AnimationPlayed callbacks can start
+    -- additional tracks during the same scheduler turn as the idle transition.
+    stopAllPlayingAnimationTracks(animator, idleTrack)
+    task.defer(function()
+        if idleTrack.IsPlaying then
+            stopAllPlayingAnimationTracks(animator, idleTrack)
+        end
+    end)
 end
 
 local function watchWeaponAnimator(animator, firstPerson)
@@ -62798,9 +62807,49 @@ local function watchWeaponAnimator(animator, firstPerson)
     end
 
     animator.AnimationPlayed:Connect(function(track)
+        -- Once the custom Idle is active, it must also reject replacement
+        -- tracks that are started later by another callback. These tracks are
+        -- marked as allowedReplacementTracks, so the old early-return below
+        -- would otherwise let them bypass the idle takeover entirely.
+        local activeTracks = activeReplacementTracks[animator]
+        local activeIdleTrack = nil
+        if activeTracks then
+            for _, record in pairs(activeTracks) do
+                local candidate = type(record) == "table" and record.Track or record
+                local slot = type(record) == "table" and record.Slot or ""
+                if slot == "Idle" and candidate then
+                    local playing = false
+                    pcall(function() playing = candidate.IsPlaying end)
+                    if playing then
+                        activeIdleTrack = candidate
+                        break
+                    end
+                end
+            end
+        end
+
+        if activeIdleTrack and track ~= activeIdleTrack and allowedReplacementTracks[track] then
+            -- A replacement animation was launched after Idle took control.
+            -- Stop it immediately and remove its tracking record so it cannot
+            -- be mistaken for a live action later.
+            pcall(function() track:Stop(0) end)
+            if activeTracks then
+                for sourceId, record in pairs(activeTracks) do
+                    local candidate = type(record) == "table" and record.Track or record
+                    if candidate == track then
+                        activeTracks[sourceId] = nil
+                    end
+                end
+                if next(activeTracks) == nil then
+                    activeReplacementTracks[animator] = nil
+                end
+            end
+            return
+        end
+
         if allowedReplacementTracks[track] then
-            -- This is one of our own replacement tracks. Leave other
-            -- replacement tracks (such as the looping idle) running.
+            -- This is one of our own replacement tracks. Leave it alone
+            -- unless the active Idle above has already rejected it.
             return
         end
 
@@ -62960,22 +63009,6 @@ local function watchWeaponAnimator(animator, firstPerson)
             replacementTrack.Looped = looped
         end
         replacementTrack:Play(0.1, 1, speed)
-
-        if replacementSlot == "Idle" then
-            -- Idle is the final authority: sweep again AFTER the idle track
-            -- has started, so any replacement/native track that raced the
-            -- initial AnimationPlayed callback is removed too. Preserve only
-            -- this exact idle replacement track.
-            stopAnimatorReplacementTracks(animator, nil, replacementTrack)
-            stopAllPlayingAnimationTracks(animator, replacementTrack)
-            task.defer(function()
-                if replacementTrack.IsPlaying then
-                    stopAnimatorReplacementTracks(animator, nil, replacementTrack)
-                    stopAllPlayingAnimationTracks(animator, replacementTrack)
-                end
-            end)
-        end
-
         if STOP_ALL_ACTION_SLOTS[replacementSlot] then
             -- Catch anything the game started in the same frame as the shot
             -- or reload, after our first sweep already ran.
