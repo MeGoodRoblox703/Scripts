@@ -62727,15 +62727,9 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
     local idleFollowsSprint = lastWeaponActionWasSprint[animator] == true
 
     if idleFollowsSprint then
-        -- Sprint has finished, so Idle may now begin. However, when Idle is
-        -- following Sprint it must never interrupt another animation. Wait
-        -- until the Animator is clear instead of stopping anything.
-        local ok, playingTracks = pcall(function()
-            return animator:GetPlayingAnimationTracks()
-        end)
-        if ok and type(playingTracks) == "table" and #playingTracks > 0 then
-            return
-        end
+        -- Sprint has finished. Start the idle replacement without clearing,
+        -- stopping, or waiting for any other tracks. Its Idle priority lets
+        -- concurrent action/movement animations retain their own priority.
     else
         -- In the normal (non-Sprint) case, Idle retains its takeover behavior.
         stopAnimatorReplacementTracks(animator)
@@ -62848,11 +62842,12 @@ local function watchWeaponAnimator(animator, firstPerson)
         -- Idle may override an animation that is already loaded/playing (for
         -- example Inspect or Equip), but it must never arrive after Sprint
         -- and wipe out the sprint animation/state.
+        local idleAfterSprint = replacementSlot == "Idle"
+            and lastWeaponActionWasSprint[animator] == true
+
         if replacementSlot == "Idle" then
-            if lastWeaponActionWasSprint[animator] then
-                pcall(function() track:Stop(0.05) end)
-                return
-            end
+            -- Idle is still allowed to load after Sprint. In that case it
+            -- must not clear or replace any other active animation tracks.
         elseif replacementSlot == "Sprint" then
             lastWeaponActionWasSprint[animator] = true
         else
@@ -62924,7 +62919,9 @@ local function watchWeaponAnimator(animator, firstPerson)
 
         -- Idle stops Shoot / Reload / Reload Empty / Inspect (see
         -- stopConflictingReplacementTracks).
-        stopConflictingReplacementTracks(animator, replacementSlot, track)
+        if not idleAfterSprint then
+            stopConflictingReplacementTracks(animator, replacementSlot, track)
+        end
         local tracks = activeReplacementTracks[animator]
         if not tracks then
             tracks = {}
