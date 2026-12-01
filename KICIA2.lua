@@ -62353,6 +62353,8 @@ local function scanFirstPersonViewModelAnimations()
     end
 end
 
+print("[Animation Scanner] VERSION CHECK: CONTINUOUS SCANNER FIX 2 ACTIVE")
+
 task.spawn(function()
     while true do
         local ok, err = pcall(scanFirstPersonViewModelAnimations)
