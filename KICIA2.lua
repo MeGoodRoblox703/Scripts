@@ -62725,8 +62725,11 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
     end
 
     local idleFollowsSprint = lastWeaponActionWasSprint[animator] == true
-
+    -- This is a one-shot exception for the Idle that follows this Sprint.
+    -- Clear it immediately so later Idle plays return to normal takeover
+    -- behavior instead of permanently bypassing animation stopping.
     if idleFollowsSprint then
+        lastWeaponActionWasSprint[animator] = false
         -- Sprint has finished. Start the idle replacement without clearing,
         -- stopping, or waiting for any other tracks. Its Idle priority lets
         -- concurrent action/movement animations retain their own priority.
@@ -62844,6 +62847,11 @@ local function watchWeaponAnimator(animator, firstPerson)
         -- and wipe out the sprint animation/state.
         local idleAfterSprint = replacementSlot == "Idle"
             and lastWeaponActionWasSprint[animator] == true
+        if idleAfterSprint then
+            -- Consume the Sprint exception for this single Idle event only.
+            -- Future Idle events must be allowed to stop conflicting tracks.
+            lastWeaponActionWasSprint[animator] = false
+        end
 
         if replacementSlot == "Idle" then
             -- Idle is still allowed to load after Sprint. In that case it
