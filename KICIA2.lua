@@ -62724,14 +62724,23 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
         end
     end
 
-    -- Do not resurrect idle after Sprint. This also protects delayed idle
-    -- restarts scheduled by an earlier action from overriding the run state.
-    if lastWeaponActionWasSprint[animator] then return end
+    local idleFollowsSprint = lastWeaponActionWasSprint[animator] == true
 
-    -- Idle takes control over other actions when it was not preceded by
-    -- Sprint. Stop every animation first instead of yielding to active tracks.
-    stopAnimatorReplacementTracks(animator)
-    stopAllPlayingAnimationTracks(animator)
+    if idleFollowsSprint then
+        -- Sprint has finished, so Idle may now begin. However, when Idle is
+        -- following Sprint it must never interrupt another animation. Wait
+        -- until the Animator is clear instead of stopping anything.
+        local ok, playingTracks = pcall(function()
+            return animator:GetPlayingAnimationTracks()
+        end)
+        if ok and type(playingTracks) == "table" and #playingTracks > 0 then
+            return
+        end
+    else
+        -- In the normal (non-Sprint) case, Idle retains its takeover behavior.
+        stopAnimatorReplacementTracks(animator)
+        stopAllPlayingAnimationTracks(animator)
+    end
 
     local ok, idleTrack = pcall(function()
         return animator:LoadAnimation(getReplacementAnimation(idleId))
@@ -62958,11 +62967,11 @@ local function watchWeaponAnimator(animator, firstPerson)
             end
 
             -- Return to the configured idle after Equip, Shoot, Sprint, or
-            -- Reload / Reload Empty finishes. The restart never stops or
-            -- overrides another animation: if any other replacement is still
-            -- active, it does nothing.
+            -- Reload / Reload Empty finishes. After Sprint, Idle waits for a
+            -- completely clear Animator and never stops another animation.
             if replacementSlot == "Equip" or replacementSlot == "Shoot"
-                or replacementSlot == "Reload" or replacementSlot == "Reload Empty" then
+                or replacementSlot == "Sprint" or replacementSlot == "Reload"
+                or replacementSlot == "Reload Empty" then
                 task.defer(function()
                     -- Wait one scheduler turn for the stopped track to be
                     -- removed from the active tracks.
