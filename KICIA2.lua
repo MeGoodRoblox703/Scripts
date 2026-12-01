@@ -62293,6 +62293,68 @@ local function getWeaponAnimationReplacement(weaponName, animationId)
     return found and uniqueReplacement or nil, found and uniqueSlot or nil, found and uniqueSpeed or nil
 end
 
+
+-- Diagnostic: print every Animation instance currently inside the first-person
+-- viewmodel. This is intentionally read-only and does not change any animations.
+local function scanFirstPersonViewModelAnimations()
+    local viewModels = workspace:FindFirstChild("ViewModels")
+    if not viewModels then
+        warn("[Animation Scanner] workspace.ViewModels not found")
+        return
+    end
+
+    local firstPerson = viewModels:FindFirstChild("FirstPerson")
+    if not firstPerson then
+        warn("[Animation Scanner] workspace.ViewModels.FirstPerson not found")
+        return
+    end
+
+    print("========== VIEWMODEL ANIMATION SCAN ==========")
+    local count = 0
+
+    for _, descendant in ipairs(firstPerson:GetDescendants()) do
+        if descendant:IsA("Animation") then
+            count += 1
+            print(
+                "[Animation Found]",
+                "Name:", descendant.Name,
+                "AnimationId:", descendant.AnimationId,
+                "Path:", descendant:GetFullName()
+            )
+        end
+    end
+
+    print("========== SCAN COMPLETE ==========")
+    print("[Animation Scanner] Total Animation instances:", count)
+end
+
+-- Run once when this script initializes.
+task.defer(scanFirstPersonViewModelAnimations)
+
+-- Also scan newly equipped/replaced viewmodels so animations added after startup
+-- are visible in the console.
+local function watchFirstPersonViewModel()
+    local viewModels = workspace:FindFirstChild("ViewModels")
+    if not viewModels then return end
+
+    local firstPerson = viewModels:FindFirstChild("FirstPerson")
+    if not firstPerson then return end
+
+    firstPerson.DescendantAdded:Connect(function(descendant)
+        if descendant:IsA("Animation") then
+            print(
+                "[Animation Scanner] New Animation added:",
+                "Name:", descendant.Name,
+                "AnimationId:", descendant.AnimationId,
+                "Path:", descendant:GetFullName()
+            )
+        end
+    end)
+end
+
+task.defer(watchFirstPersonViewModel)
+
+
 local replacementAnimationCache = {}
 local allowedReplacementTracks = setmetatable({}, { __mode = "k" })
 local watchedWeaponAnimators = setmetatable({}, { __mode = "k" })
@@ -62338,9 +62400,25 @@ local function stopAllPlayingAnimationTracks(animator, exceptTrack)
     end
 end
 
--- Idle is an absolute takeover: when it begins loading, every other
--- replacement and native animation on this weapon Animator is stopped.
-local function stopConflictingReplacementTracks(animator, incomingSlot, incomingTrack)
+-- Remember the previous SOURCE animation slot for each Animator.
+-- Idle is passive only when the immediately preceding source animation was
+-- one of these slots. No time window or Stopped-event heuristic is used.
+local lastIncomingSourceSlot = setmetatable({}, { __mode = "k" })
+local IDLE_PASSIVE_AFTER_ACTIONS = {
+    Equip = true,
+    Shoot = true,
+    Reload = true,
+    ["Reload Empty"] = true,
+    Sprint = true,
+}
+
+-- Idle is a full animation reset except when it follows one of the actions above.
+-- every other replacement track and every native track on this Animator.
+-- The incoming source track is excluded here because the handler stops it
+-- immediately after the replacement track has successfully started.
+local function stopConflictingReplacementTracks(animator, incomingSlot, incomingTrack, previousSourceSlot)
+    -- Return whether the deferred cleanup pass should also run. Idle's first
+    -- pass and its deferred pass must use the same decision.
     if incomingSlot == "Shoot" or incomingSlot == "Reload" or incomingSlot == "Reload Empty" then
         -- Shoot and Reload stop ALL animations: every replacement track and every
         -- native track on this Animator (except the incoming source track,
@@ -62350,14 +62428,22 @@ local function stopConflictingReplacementTracks(animator, incomingSlot, incoming
     elseif incomingSlot == "Equip" then
         stopAnimatorReplacementTracks(animator)
     elseif incomingSlot == "Idle" then
-        -- No exceptions: clear every custom replacement and every native track.
+        -- Preserve the preceding action only when it was literally the last
+        -- source animation observed. Any intervening animation invalidates it.
+        if IDLE_PASSIVE_AFTER_ACTIONS[previousSourceSlot] then
+            return false
+        end
+
         stopAnimatorReplacementTracks(animator)
         stopAllPlayingAnimationTracks(animator, incomingTrack)
+        return true
     elseif incomingSlot == "Sprint" then
         stopAnimatorReplacementTracks(animator, { Idle = true })
     elseif incomingSlot == "Inspect" then
         stopAnimatorReplacementTracks(animator, { Sprint = true, Idle = true })
     end
+
+    return false
 end
 
 local activeWeaponSounds = {}
@@ -62720,10 +62806,19 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
         end
     end
 
-    -- Idle takes control even when it is started automatically after another
-    -- action. Stop every animation first instead of yielding to active tracks.
-    stopAnimatorReplacementTracks(animator)
-    stopAllPlayingAnimationTracks(animator)
+    -- Restart must not override anything: if any other replacement
+    -- animation is still playing, do nothing and change nothing.
+    local active = activeReplacementTracks[animator]
+    if active then
+        for _, record in pairs(active) do
+            local otherTrack = type(record) == "table" and record.Track or record
+            if otherTrack then
+                local playing = false
+                pcall(function() playing = otherTrack.IsPlaying end)
+                if playing then return end
+            end
+        end
+    end
 
     local ok, idleTrack = pcall(function()
         return animator:LoadAnimation(getReplacementAnimation(idleId))
@@ -62743,6 +62838,11 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
             if next(current) == nil then activeReplacementTracks[animator] = nil end
         end
     end)
+
+    -- This is an automatic return to idle after another animation finished
+    -- (for example Sprint). It must be passive: do not stop or interfere with
+    -- any other animation tracks. The direct Idle replacement path above
+    -- retains its full-stop behavior.
     idleTrack:Play(0.1, 1, idleSpeed)
 end
 
@@ -62812,6 +62912,9 @@ local function watchWeaponAnimator(animator, firstPerson)
         if not isWeaponEquipped(animator, weaponName) then return end
         local replacementId, replacementSlot, configuredAnimationSpeed =
             getWeaponAnimationReplacement(weaponName, sourceAnimation.AnimationId)
+
+        local previousSourceSlot = lastIncomingSourceSlot[animator]
+        lastIncomingSourceSlot[animator] = replacementId and replacementSlot or "__Other"
 
         -- While Shoot / Reload / Reload Empty is playing, any other animation
         -- that starts (native, unreplaced, Sprint, Inspect...) is stopped
@@ -62889,9 +62992,11 @@ local function watchWeaponAnimator(animator, firstPerson)
             existingTracks[sourceId] = nil
         end
 
-        -- Idle stops Shoot / Reload / Reload Empty / Inspect (see
-        -- stopConflictingReplacementTracks).
-        stopConflictingReplacementTracks(animator, replacementSlot, track)
+        -- Idle normally clears every other animation, but an Idle arriving
+        -- just after Equip / Shoot / Reload / Sprint must remain passive.
+        -- Keep this decision for the deferred cleanup pass too.
+        local shouldStopOtherTracks =
+            stopConflictingReplacementTracks(animator, replacementSlot, track, previousSourceSlot)
         local tracks = activeReplacementTracks[animator]
         if not tracks then
             tracks = {}
@@ -62908,11 +63013,12 @@ local function watchWeaponAnimator(animator, firstPerson)
         if not ok or not replacementTrack then return end
 
         allowedReplacementTracks[replacementTrack] = true
-        tracks[sourceId] = {
+        local replacementRecord = {
             Track = replacementTrack,
             Slot = replacementSlot or "",
             BaseSpeed = replacementSlot == "Sprint" and baseSpeed or nil
         }
+        tracks[sourceId] = replacementRecord
         -- If the original/source track ends naturally, stop its replacement.
         -- Disconnect this listener BEFORE intentionally stopping the source
         -- below; Stopped can fire asynchronously, after a boolean guard has
@@ -62960,9 +63066,12 @@ local function watchWeaponAnimator(animator, firstPerson)
             replacementTrack.Looped = looped
         end
         replacementTrack:Play(0.1, 1, speed)
-        if STOP_ALL_ACTION_SLOTS[replacementSlot] then
-            -- Catch anything the game started in the same frame as the shot
-            -- or reload, after our first sweep already ran.
+        if STOP_ALL_ACTION_SLOTS[replacementSlot]
+            or (replacementSlot == "Idle" and shouldStopOtherTracks) then
+            -- Catch anything the game started in the same frame as the shot,
+            -- reload, or a normal Idle after our first sweep already ran.
+            -- Never run this second sweep for Idle immediately after one of
+            -- the protected actions; that would cancel the action anyway.
             task.defer(function()
                 stopAllPlayingAnimationTracks(animator, replacementTrack)
             end)
