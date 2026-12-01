@@ -62902,10 +62902,12 @@ local function watchWeaponAnimator(animator, firstPerson)
                 if next(currentTracks) == nil then activeReplacementTracks[animator] = nil end
             end
 
-            -- Return to the configured idle after Equip, Shoot, or Sprint
-            -- finishes, but only when no other action replacement is active.
+            -- Return to the configured idle after Equip, Shoot, Sprint,
+            -- or either Reload animation finishes, but only when no other
+            -- action replacement is active.
             if replacementSlot == "Equip" or replacementSlot == "Shoot"
-                or replacementSlot == "Sprint" then
+                or replacementSlot == "Sprint" or replacementSlot == "Reload"
+                or replacementSlot == "Reload Empty" then
                 task.defer(function()
                     playIdleReplacementIfClear(animator, weaponName, priority)
                 end)
