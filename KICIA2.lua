@@ -62300,16 +62300,10 @@ local watchedWeaponAnimators = setmetatable({}, { __mode = "k" })
 -- equip, and other different animations to coexist, while preventing a stale
 -- copy of the same animation from stacking on a later equip.
 local activeReplacementTracks = setmetatable({}, { __mode = "k" })
-
--- Remembers which animation slot (Equip / Shoot / Sprint / Idle ...) started
--- most recently on each animator. If the idle would be coming in right AFTER one
--- of the slots listed below, the custom idle is skipped. In every other case
--- the idle still overrides whatever is loaded, exactly as before.
-local lastReplacementSlot = setmetatable({}, { __mode = "k" })
-local IDLE_BLOCKED_AFTER_SLOTS = { Sprint = true }
-local function isIdleBlockedByLastAction(animator)
-    return IDLE_BLOCKED_AFTER_SLOTS[lastReplacementSlot[animator]] == true
-end
+-- Remember whether Sprint was the most recent weapon animation action.
+-- An Idle notification that arrives after Sprint is stale and must not
+-- replace anything. A later non-Sprint action clears this state.
+local lastWeaponActionWasSprint = setmetatable({}, { __mode = "k" })
 
 local function getReplacementAnimation(replacementId)
     local animation = replacementAnimationCache[replacementId]
@@ -62348,8 +62342,8 @@ local function stopAllPlayingAnimationTracks(animator, exceptTrack)
     end
 end
 
--- Idle is an absolute takeover: when it begins loading, every other
--- replacement and native animation on this weapon Animator is stopped.
+-- Idle is a takeover over other actions, except when the Idle notification
+-- arrives after Sprint (filtered in AnimationPlayed below).
 local function stopConflictingReplacementTracks(animator, incomingSlot, incomingTrack)
     if incomingSlot == "Shoot" or incomingSlot == "Reload" or incomingSlot == "Reload Empty" then
         -- Shoot and Reload stop ALL animations: every replacement track and every
@@ -62716,8 +62710,6 @@ end
 local function playIdleReplacementIfClear(animator, weaponName, priority)
     -- Never restart idle for a weapon that is no longer equipped.
     if not isWeaponEquipped(animator, weaponName) then return end
-    -- Idle that would start right after Sprint does not play.
-    if isIdleBlockedByLastAction(animator) then return end
     local idleId, idleSpeed = getWeaponSlotReplacement(weaponName, "Idle")
     if not idleId then return end
     idleSpeed = math.clamp(tonumber(idleSpeed) or 1, 0.1, 5)
@@ -62732,8 +62724,12 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
         end
     end
 
-    -- Idle takes control even when it is started automatically after another
-    -- action. Stop every animation first instead of yielding to active tracks.
+    -- Do not resurrect idle after Sprint. This also protects delayed idle
+    -- restarts scheduled by an earlier action from overriding the run state.
+    if lastWeaponActionWasSprint[animator] then return end
+
+    -- Idle takes control over other actions when it was not preceded by
+    -- Sprint. Stop every animation first instead of yielding to active tracks.
     stopAnimatorReplacementTracks(animator)
     stopAllPlayingAnimationTracks(animator)
 
@@ -62743,7 +62739,6 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
     if not ok or not idleTrack then return end
 
     allowedReplacementTracks[idleTrack] = true
-    lastReplacementSlot[animator] = "Idle"
     idleTrack.Priority = priority or Enum.AnimationPriority.Idle
     idleTrack.Looped = true
     local sourceKey = "__auto_idle"
@@ -62777,7 +62772,6 @@ local function watchWeaponAnimator(animator, firstPerson)
             cleanupWeaponWorkspaceSounds(trackedSoundKey)
         end
         stopAnimatorReplacementTracks(animator)
-        lastReplacementSlot[animator] = nil
     end
 
     -- Watch the viewmodel itself as well as the Animator. In some game builds
@@ -62842,10 +62836,20 @@ local function watchWeaponAnimator(animator, firstPerson)
 
         if not replacementId then return end
 
-        -- The idle replacement is skipped when it follows Sprint (the game's
-        -- own animation is left alone). After anything else it overrides as usual.
-        if replacementSlot == "Idle" and isIdleBlockedByLastAction(animator) then
-            return
+        -- Idle may override an animation that is already loaded/playing (for
+        -- example Inspect or Equip), but it must never arrive after Sprint
+        -- and wipe out the sprint animation/state.
+        if replacementSlot == "Idle" then
+            if lastWeaponActionWasSprint[animator] then
+                pcall(function() track:Stop(0.05) end)
+                return
+            end
+        elseif replacementSlot == "Sprint" then
+            lastWeaponActionWasSprint[animator] = true
+        else
+            -- A new non-Sprint action starts a fresh action sequence. Idle
+            -- can take over later if it arrives during this sequence.
+            lastWeaponActionWasSprint[animator] = false
         end
 
         -- A sprint replacement is valid only while the local player is
@@ -62911,7 +62915,6 @@ local function watchWeaponAnimator(animator, firstPerson)
 
         -- Idle stops Shoot / Reload / Reload Empty / Inspect (see
         -- stopConflictingReplacementTracks).
-        lastReplacementSlot[animator] = replacementSlot
         stopConflictingReplacementTracks(animator, replacementSlot, track)
         local tracks = activeReplacementTracks[animator]
         if not tracks then
@@ -62959,8 +62962,7 @@ local function watchWeaponAnimator(animator, firstPerson)
             -- overrides another animation: if any other replacement is still
             -- active, it does nothing.
             if replacementSlot == "Equip" or replacementSlot == "Shoot"
-                or replacementSlot == "Sprint" or replacementSlot == "Reload"
-                or replacementSlot == "Reload Empty" then
+                or replacementSlot == "Reload" or replacementSlot == "Reload Empty" then
                 task.defer(function()
                     -- Wait one scheduler turn for the stopped track to be
                     -- removed from the active tracks.
