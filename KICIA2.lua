@@ -62300,6 +62300,13 @@ local watchedWeaponAnimators = setmetatable({}, { __mode = "k" })
 -- script. Keep a direct reference to each track and its owning Animator so a
 -- stop request never depends only on a source-animation ID lookup.
 local trackedReplacementTracks = setmetatable({}, { __mode = "k" })
+-- Keep the slot for every live replacement track separately from the source-ID
+-- map. The source-ID map can be overwritten when the game rapidly restarts a
+-- movement animation; this registry still lets us stop every old Sprint track.
+local trackedReplacementSlots = setmetatable({}, { __mode = "k" })
+-- Records Shoot replacement tracks that have overlapped actual player movement.
+-- Those Shoot tracks are cancelled when movement transitions back to stopped.
+local shootTrackSawMovement = setmetatable({}, { __mode = "k" })
 -- Per-Animator slot map used for action/idle decisions and restart behavior.
 local activeReplacementTracks = setmetatable({}, { __mode = "k" })
 
@@ -62334,6 +62341,7 @@ local function stopAnimatorReplacementTracks(animator, slotsToStop, exceptTrack)
             if not slotsToStop or slotsToStop[slot] then
                 pcall(function() replacementTrack:Stop(0) end)
                 trackedReplacementTracks[replacementTrack] = nil
+            trackedReplacementSlots[replacementTrack] = nil
             end
         end
     end
@@ -62347,6 +62355,7 @@ local function stopAnimatorReplacementTracks(animator, slotsToStop, exceptTrack)
         if replacementTrack ~= exceptTrack and (not slotsToStop or slotsToStop[slot]) then
             if replacementTrack then pcall(function() replacementTrack:Stop(0) end) end
             trackedReplacementTracks[replacementTrack] = nil
+            trackedReplacementSlots[replacementTrack] = nil
             tracks[sourceId] = nil
         end
     end
@@ -62801,6 +62810,7 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
     if not ok or not idleTrack then return end
 
     trackedReplacementTracks[idleTrack] = animator
+    trackedReplacementSlots[idleTrack] = "Idle"
     allowedReplacementTracks[idleTrack] = true
     idleTrack.Priority = priority or Enum.AnimationPriority.Idle
     idleTrack.Looped = true
@@ -62809,6 +62819,7 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
     activeReplacementTracks[animator][sourceKey] = { Track = idleTrack, Slot = "Idle" }
     idleTrack.Stopped:Connect(function()
         trackedReplacementTracks[idleTrack] = nil
+        trackedReplacementSlots[idleTrack] = nil
         local current = activeReplacementTracks[animator]
         if current and current[sourceKey] and current[sourceKey].Track == idleTrack then
             current[sourceKey] = nil
@@ -62952,6 +62963,7 @@ local function watchWeaponAnimator(animator, firstPerson)
                     end
                 end
                 trackedReplacementTracks[track] = nil
+                trackedReplacementSlots[track] = nil
                 return
             end
             -- A Shoot source is deliberately allowed through. Its normal
@@ -63069,6 +63081,7 @@ local function watchWeaponAnimator(animator, firstPerson)
         if not ok or not replacementTrack then return end
 
         trackedReplacementTracks[replacementTrack] = animator
+        trackedReplacementSlots[replacementTrack] = replacementSlot or ""
         allowedReplacementTracks[replacementTrack] = true
         tracks[sourceId] = {
             Track = replacementTrack,
@@ -63089,6 +63102,8 @@ local function watchWeaponAnimator(animator, firstPerson)
         end)
         replacementTrack.Stopped:Connect(function()
             trackedReplacementTracks[replacementTrack] = nil
+            trackedReplacementSlots[replacementTrack] = nil
+            shootTrackSawMovement[replacementTrack] = nil
             local currentTracks = activeReplacementTracks[animator]
             local currentRecord = currentTracks and currentTracks[sourceId]
             if currentRecord and (currentRecord == replacementTrack or currentRecord.Track == replacementTrack) then
@@ -63145,6 +63160,68 @@ end
 task.spawn(function()
     while true do
         local moving, airborne = getLocalPlayerMovementState()
+
+        -- Track Shoot replacements while the player is moving. If the player
+        -- then stops, cancel that Shoot replacement too; otherwise the one-shot
+        -- Shoot animation can remain visible after the movement phase ends.
+        for replacementTrack, ownerAnimator in pairs(trackedReplacementTracks) do
+            if trackedReplacementSlots[replacementTrack] == "Shoot" then
+                if moving then
+                    shootTrackSawMovement[replacementTrack] = true
+                elseif shootTrackSawMovement[replacementTrack] then
+                    pcall(function()
+                        replacementTrack:Stop(0)
+                        replacementTrack:AdjustWeight(0, 0)
+                    end)
+                    trackedReplacementTracks[replacementTrack] = nil
+                    trackedReplacementSlots[replacementTrack] = nil
+                    shootTrackSawMovement[replacementTrack] = nil
+
+                    local ownerTracks = activeReplacementTracks[ownerAnimator]
+                    if ownerTracks then
+                        for sourceId, record in pairs(ownerTracks) do
+                            local candidate = type(record) == "table" and record.Track or record
+                            if candidate == replacementTrack then
+                                ownerTracks[sourceId] = nil
+                            end
+                        end
+                        if next(ownerTracks) == nil then
+                            activeReplacementTracks[ownerAnimator] = nil
+                        end
+                    end
+                end
+            end
+        end
+
+        -- Stop ALL registered Run/Sprint replacements when movement ends,
+        -- not just the latest track still present in the source-ID slot map.
+        -- Rivals can rapidly replay its native run track, replacing that map
+        -- entry while an older custom AnimationTrack remains alive.
+        if not moving then
+            for replacementTrack, ownerAnimator in pairs(trackedReplacementTracks) do
+                if trackedReplacementSlots[replacementTrack] == "Sprint" then
+                    pcall(function()
+                        replacementTrack:Stop(0)
+                        replacementTrack:AdjustWeight(0, 0)
+                    end)
+                    trackedReplacementTracks[replacementTrack] = nil
+                    trackedReplacementSlots[replacementTrack] = nil
+                    local ownerTracks = activeReplacementTracks[ownerAnimator]
+                    if ownerTracks then
+                        for sourceId, record in pairs(ownerTracks) do
+                            local candidate = type(record) == "table" and record.Track or record
+                            if candidate == replacementTrack then
+                                ownerTracks[sourceId] = nil
+                            end
+                        end
+                        if next(ownerTracks) == nil then
+                            activeReplacementTracks[ownerAnimator] = nil
+                        end
+                    end
+                end
+            end
+        end
+
         for animator, tracks in pairs(activeReplacementTracks) do
             local activeIdleTrack = nil
             for _, record in pairs(tracks) do
@@ -63166,7 +63243,14 @@ task.spawn(function()
                 if type(record) == "table" and record.Slot == "Sprint" then
                     local sprintTrack = record.Track
                     if not moving then
-                        if sprintTrack then pcall(function() sprintTrack:Stop(0.05) end) end
+                        if sprintTrack then
+                            pcall(function()
+                                sprintTrack:Stop(0)
+                                sprintTrack:AdjustWeight(0, 0)
+                            end)
+                            trackedReplacementTracks[sprintTrack] = nil
+                            trackedReplacementSlots[sprintTrack] = nil
+                        end
                         tracks[sourceId] = nil
                     elseif sprintTrack and record.BaseSpeed then
                         -- Dynamically restore normal speed on landing, or use
