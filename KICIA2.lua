@@ -62720,33 +62720,8 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
         end
     end
 
-    -- Do not let an automatically-started idle interrupt a protected action.
-    -- This matters when the idle callback races with Sprint / Equip / Shoot /
-    -- Reload stopping (or when the game starts one of those tracks that same
-    -- frame). Once those actions have ended, idle may take over normally.
-    local protectedSlots = {
-        Sprint = true,
-        Equip = true,
-        Shoot = true,
-        Reload = true,
-        ["Reload Empty"] = true,
-    }
-    local currentTracks = activeReplacementTracks[animator]
-    if currentTracks then
-        for _, record in pairs(currentTracks) do
-            if type(record) == "table" and protectedSlots[record.Slot] and record.Track then
-                local playing = false
-                pcall(function() playing = record.Track.IsPlaying end)
-                if playing then
-                    return
-                end
-            end
-        end
-    end
-
-    -- If an unrelated animation is still active when idle loads, idle is
-    -- allowed to cancel it. The protected action check above prevents this
-    -- cleanup from wiping Sprint / Equip / Shoot / Reload animations.
+    -- Idle takes control even when it is started automatically after another
+    -- action. Stop every animation first instead of yielding to active tracks.
     stopAnimatorReplacementTracks(animator)
     stopAllPlayingAnimationTracks(animator)
 
