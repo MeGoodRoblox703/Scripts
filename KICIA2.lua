@@ -62351,8 +62351,15 @@ local function stopConflictingReplacementTracks(animator, incomingSlot)
     elseif incomingSlot == "Equip" or incomingSlot == "Shoot" then
         stopAnimatorReplacementTracks(animator)
     elseif incomingSlot == "Idle" then
-        -- Idle is allowed to interrupt an active Shoot replacement.
-        stopAnimatorReplacementTracks(animator, { Equip = true, Idle = true, Shoot = true })
+        -- Idle can take over after an action, including Shoot and either
+        -- Reload animation. Keep Equip protected so idle cannot interrupt it.
+        stopAnimatorReplacementTracks(animator, {
+            Equip = true,
+            Idle = true,
+            Shoot = true,
+            Reload = true,
+            ["Reload Empty"] = true
+        })
     elseif incomingSlot == "Sprint" then
         stopAnimatorReplacementTracks(animator, { Idle = true })
     elseif incomingSlot == "Inspect" then
@@ -62851,8 +62858,8 @@ local function watchWeaponAnimator(animator, firstPerson)
             existingTracks[sourceId] = nil
         end
 
-        -- Idle may interrupt Shoot. The Idle slot's conflict rule below
-        -- stops the active Shoot replacement before the Idle replacement loads.
+        -- Idle may interrupt Shoot or Reload. The Idle slot's conflict rule
+        -- below stops those action replacements before the Idle replacement loads.
         stopConflictingReplacementTracks(animator, replacementSlot)
         local tracks = activeReplacementTracks[animator]
         if not tracks then
