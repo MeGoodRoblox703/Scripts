@@ -62311,18 +62311,13 @@ local function getReplacementAnimation(replacementId)
     return animation
 end
 
-local function stopAnimatorReplacementTracks(animator, slotsToStop, suppressIdleException)
+local function stopAnimatorReplacementTracks(animator, slotsToStop)
     local tracks = activeReplacementTracks[animator]
     if not tracks then return end
     for sourceId, record in pairs(tracks) do
         local replacementTrack = type(record) == "table" and record.Track or record
         local slot = type(record) == "table" and record.Slot or ""
         if not slotsToStop or slotsToStop[slot] then
-            -- If a normal Idle is the reason an action is being stopped, that
-            -- stop must not be mistaken for the action naturally ending.
-            if suppressIdleException and type(record) == "table" then
-                record.SuppressIdleException = true
-            end
             if replacementTrack then pcall(function() replacementTrack:Stop(0.05) end) end
             tracks[sourceId] = nil
         end
@@ -62343,10 +62338,10 @@ local function stopAllPlayingAnimationTracks(animator, exceptTrack)
     end
 end
 
--- If an Idle source animation arrives immediately after one of these actions
--- finishes, let it pass without clearing the other tracks.
-local recentIdleActionCompletion = setmetatable({}, { __mode = "k" })
-local IDLE_ACTION_GRACE_PERIOD = 0.75
+-- Remember the previous SOURCE animation slot for each Animator.
+-- Idle is passive only when the immediately preceding source animation was
+-- one of these slots. No time window or Stopped-event heuristic is used.
+local lastIncomingSourceSlot = setmetatable({}, { __mode = "k" })
 local IDLE_PASSIVE_AFTER_ACTIONS = {
     Equip = true,
     Shoot = true,
@@ -62359,7 +62354,7 @@ local IDLE_PASSIVE_AFTER_ACTIONS = {
 -- every other replacement track and every native track on this Animator.
 -- The incoming source track is excluded here because the handler stops it
 -- immediately after the replacement track has successfully started.
-local function stopConflictingReplacementTracks(animator, incomingSlot, incomingTrack)
+local function stopConflictingReplacementTracks(animator, incomingSlot, incomingTrack, previousSourceSlot)
     -- Return whether the deferred cleanup pass should also run. Idle's first
     -- pass and its deferred pass must use the same decision.
     if incomingSlot == "Shoot" or incomingSlot == "Reload" or incomingSlot == "Reload Empty" then
@@ -62371,19 +62366,13 @@ local function stopConflictingReplacementTracks(animator, incomingSlot, incoming
     elseif incomingSlot == "Equip" then
         stopAnimatorReplacementTracks(animator)
     elseif incomingSlot == "Idle" then
-        local completedAt = recentIdleActionCompletion[animator]
-        local isImmediatelyAfterAction = completedAt ~= nil
-            and (os.clock() - completedAt) <= IDLE_ACTION_GRACE_PERIOD
-
-        -- Consume the one-shot exception. The result is returned to the caller
-        -- and retained locally for the deferred pass, so repeated Idle events
-        -- cannot keep bypassing the reset.
-        recentIdleActionCompletion[animator] = nil
-        if isImmediatelyAfterAction then
+        -- Preserve the preceding action only when it was literally the last
+        -- source animation observed. Any intervening animation invalidates it.
+        if IDLE_PASSIVE_AFTER_ACTIONS[previousSourceSlot] then
             return false
         end
 
-        stopAnimatorReplacementTracks(animator, nil, true)
+        stopAnimatorReplacementTracks(animator)
         stopAllPlayingAnimationTracks(animator, incomingTrack)
         return true
     elseif incomingSlot == "Sprint" then
@@ -62862,6 +62851,9 @@ local function watchWeaponAnimator(animator, firstPerson)
         local replacementId, replacementSlot, configuredAnimationSpeed =
             getWeaponAnimationReplacement(weaponName, sourceAnimation.AnimationId)
 
+        local previousSourceSlot = lastIncomingSourceSlot[animator]
+        lastIncomingSourceSlot[animator] = replacementId and replacementSlot or "__Other"
+
         -- While Shoot / Reload / Reload Empty is playing, any other animation
         -- that starts (native, unreplaced, Sprint, Inspect...) is stopped
         -- immediately. Only another Shoot/Reload, the Idle (which stops them
@@ -62942,7 +62934,7 @@ local function watchWeaponAnimator(animator, firstPerson)
         -- just after Equip / Shoot / Reload / Sprint must remain passive.
         -- Keep this decision for the deferred cleanup pass too.
         local shouldStopOtherTracks =
-            stopConflictingReplacementTracks(animator, replacementSlot, track)
+            stopConflictingReplacementTracks(animator, replacementSlot, track, previousSourceSlot)
         local tracks = activeReplacementTracks[animator]
         if not tracks then
             tracks = {}
@@ -62962,8 +62954,7 @@ local function watchWeaponAnimator(animator, firstPerson)
         local replacementRecord = {
             Track = replacementTrack,
             Slot = replacementSlot or "",
-            BaseSpeed = replacementSlot == "Sprint" and baseSpeed or nil,
-            SuppressIdleException = false
+            BaseSpeed = replacementSlot == "Sprint" and baseSpeed or nil
         }
         tracks[sourceId] = replacementRecord
         -- If the original/source track ends naturally, stop its replacement.
@@ -62979,13 +62970,6 @@ local function watchWeaponAnimator(animator, firstPerson)
             end
         end)
         replacementTrack.Stopped:Connect(function()
-            -- Only a genuine end/stop of the action creates the one-shot Idle
-            -- exception. If a normal Idle itself stopped this track, suppress it.
-            if IDLE_PASSIVE_AFTER_ACTIONS[replacementSlot]
-                and not replacementRecord.SuppressIdleException then
-                recentIdleActionCompletion[animator] = os.clock()
-            end
-
             local currentTracks = activeReplacementTracks[animator]
             local currentRecord = currentTracks and currentTracks[sourceId]
             if currentRecord and (currentRecord == replacementTrack or currentRecord.Track == replacementTrack) then
