@@ -62902,24 +62902,61 @@ local function watchWeaponAnimator(animator, firstPerson)
             end
         end
 
-        if activeIdleTrack and track ~= activeIdleTrack and allowedReplacementTracks[track] then
-            -- A replacement animation was launched after Idle took control.
-            -- Stop it immediately and remove its tracking record so it cannot
-            -- be mistaken for a live action later.
-            pcall(function() track:Stop(0) end)
-            stopAllWeaponModelAnimationTracks(animator, activeIdleTrack)
-            if activeTracks then
-                for sourceId, record in pairs(activeTracks) do
-                    local candidate = type(record) == "table" and record.Track or record
-                    if candidate == track then
-                        activeTracks[sourceId] = nil
+        if activeIdleTrack and track ~= activeIdleTrack then
+            -- Idle must reject every new animation, not just replacement
+            -- tracks created by this script. The previous guard only checked
+            -- allowedReplacementTracks, which let native/game-started tracks
+            -- pass through while Idle was already playing.
+            local incomingSlot = nil
+
+            if allowedReplacementTracks[track] then
+                -- If this is one of our own tracks, identify its configured
+                -- slot from the direct per-Animator track registry.
+                if activeTracks then
+                    for _, record in pairs(activeTracks) do
+                        local candidate = type(record) == "table" and record.Track or record
+                        if candidate == track then
+                            incomingSlot = type(record) == "table" and record.Slot or nil
+                            break
+                        end
                     end
                 end
-                if next(activeTracks) == nil then
-                    activeReplacementTracks[animator] = nil
+            else
+                -- Native source tracks are not in our registry. Resolve their
+                -- slot from the original AnimationId so only Shoot can break
+                -- through the active Idle.
+                local incomingAnimation = track.Animation
+                if incomingAnimation then
+                    local incomingWeaponName = getWeaponNameForAnimator(animator, firstPerson)
+                    local _, resolvedSlot = getWeaponAnimationReplacement(
+                        incomingWeaponName, incomingAnimation.AnimationId
+                    )
+                    incomingSlot = resolvedSlot
                 end
             end
-            return
+
+            if incomingSlot ~= "Shoot" then
+                pcall(function() track:Stop(0) end)
+                pcall(function() track:AdjustWeight(0, 0) end)
+
+                -- Remove a rejected replacement from the bookkeeping too.
+                if activeTracks then
+                    for sourceId, record in pairs(activeTracks) do
+                        local candidate = type(record) == "table" and record.Track or record
+                        if candidate == track then
+                            activeTracks[sourceId] = nil
+                        end
+                    end
+                    if next(activeTracks) == nil then
+                        activeReplacementTracks[animator] = nil
+                    end
+                end
+                trackedReplacementTracks[track] = nil
+                return
+            end
+            -- A Shoot source is deliberately allowed through. Its normal
+            -- replacement path below clears Idle before starting the new
+            -- Shoot replacement.
         end
 
         if allowedReplacementTracks[track] then
