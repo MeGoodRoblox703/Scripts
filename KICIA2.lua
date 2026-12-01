@@ -62311,13 +62311,18 @@ local function getReplacementAnimation(replacementId)
     return animation
 end
 
-local function stopAnimatorReplacementTracks(animator, slotsToStop)
+local function stopAnimatorReplacementTracks(animator, slotsToStop, suppressIdleException)
     local tracks = activeReplacementTracks[animator]
     if not tracks then return end
     for sourceId, record in pairs(tracks) do
         local replacementTrack = type(record) == "table" and record.Track or record
         local slot = type(record) == "table" and record.Slot or ""
         if not slotsToStop or slotsToStop[slot] then
+            -- If a normal Idle is the reason an action is being stopped, that
+            -- stop must not be mistaken for the action naturally ending.
+            if suppressIdleException and type(record) == "table" then
+                record.SuppressIdleException = true
+            end
             if replacementTrack then pcall(function() replacementTrack:Stop(0.05) end) end
             tracks[sourceId] = nil
         end
@@ -62370,13 +62375,15 @@ local function stopConflictingReplacementTracks(animator, incomingSlot, incoming
         local isImmediatelyAfterAction = completedAt ~= nil
             and (os.clock() - completedAt) <= IDLE_ACTION_GRACE_PERIOD
 
-        -- Do not consume this marker here. The same decision must remain valid
-        -- for the deferred cleanup after the replacement has started.
+        -- Consume the one-shot exception. The result is returned to the caller
+        -- and retained locally for the deferred pass, so repeated Idle events
+        -- cannot keep bypassing the reset.
+        recentIdleActionCompletion[animator] = nil
         if isImmediatelyAfterAction then
             return false
         end
 
-        stopAnimatorReplacementTracks(animator)
+        stopAnimatorReplacementTracks(animator, nil, true)
         stopAllPlayingAnimationTracks(animator, incomingTrack)
         return true
     elseif incomingSlot == "Sprint" then
@@ -62952,11 +62959,13 @@ local function watchWeaponAnimator(animator, firstPerson)
         if not ok or not replacementTrack then return end
 
         allowedReplacementTracks[replacementTrack] = true
-        tracks[sourceId] = {
+        local replacementRecord = {
             Track = replacementTrack,
             Slot = replacementSlot or "",
-            BaseSpeed = replacementSlot == "Sprint" and baseSpeed or nil
+            BaseSpeed = replacementSlot == "Sprint" and baseSpeed or nil,
+            SuppressIdleException = false
         }
+        tracks[sourceId] = replacementRecord
         -- If the original/source track ends naturally, stop its replacement.
         -- Disconnect this listener BEFORE intentionally stopping the source
         -- below; Stopped can fire asynchronously, after a boolean guard has
@@ -62970,7 +62979,10 @@ local function watchWeaponAnimator(animator, firstPerson)
             end
         end)
         replacementTrack.Stopped:Connect(function()
-            if IDLE_PASSIVE_AFTER_ACTIONS[replacementSlot] then
+            -- Only a genuine end/stop of the action creates the one-shot Idle
+            -- exception. If a normal Idle itself stopped this track, suppress it.
+            if IDLE_PASSIVE_AFTER_ACTIONS[replacementSlot]
+                and not replacementRecord.SuppressIdleException then
                 recentIdleActionCompletion[animator] = os.clock()
             end
 
