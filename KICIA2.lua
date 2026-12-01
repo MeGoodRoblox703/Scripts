@@ -62787,11 +62787,19 @@ local function playIdleReplacementIfClear(animator, weaponName, priority)
 
     local tracks = activeReplacementTracks[animator]
     if tracks then
-        -- An idle is already active; do not stack another copy.
+        -- Do not stack Idle, or interrupt another configured replacement
+        -- that is still playing (for example, Shoot finishing after movement).
         for _, record in pairs(tracks) do
             local existingTrack = type(record) == "table" and record.Track or record
             local slot = type(record) == "table" and record.Slot or ""
-            if slot == "Idle" and existingTrack then return end
+            if existingTrack then
+                local playing = false
+                pcall(function() playing = existingTrack.IsPlaying end)
+                if playing then
+                    if slot == "Idle" then return end
+                    return
+                end
+            end
         end
     end
 
@@ -62995,7 +63003,24 @@ local function watchWeaponAnimator(animator, firstPerson)
             end
         end
 
-        if not replacementId then return end
+        if not replacementId then
+            -- Quick-melee and other transient game animations may not have a
+            -- configured replacement slot. They can temporarily take over the
+            -- weapon viewmodel; when they finish, bring the configured weapon
+            -- Idle back instead of leaving the viewmodel without its idle.
+            local sourcePriority = track.Priority
+            local idleRestoreQueued = false
+            track.Stopped:Connect(function()
+                if idleRestoreQueued then return end
+                idleRestoreQueued = true
+                task.defer(function()
+                    -- Let the game's melee cleanup finish this scheduler turn.
+                    task.wait()
+                    playIdleReplacementIfClear(animator, weaponName, sourcePriority)
+                end)
+            end)
+            return
+        end
 
         -- A sprint replacement is valid only while the local player is
         -- actively moving and has a floor beneath them. It must also never
