@@ -62857,6 +62857,16 @@ local function watchWeaponAnimator(animator, firstPerson)
         -- reload animation untouched.
         replacementSlot = normalizeWeaponAnimationSlot(replacementSlot)
         if not replacementId then
+            -- Sound cues must also run when the user has configured a slot
+            -- but intentionally left its visual animation replacement empty.
+            -- In that case the game's native animation track is still the
+            -- active track, so bind the sound timing/lifetime to that track.
+            if replacementSlot and replacementSlot ~= "" then
+                playWeaponAnimationSoundEffects(
+                    weaponName, skinName, skinDisplayName,
+                    soundViewModel, replacementSlot, track
+                )
+            end
             if replacementSlot == "Reload" or replacementSlot == "Reload Empty" then
                 -- The native reload is still playing when no custom reload
                 -- replacement is configured. Wait for that source track to
