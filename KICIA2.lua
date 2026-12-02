@@ -60538,6 +60538,7 @@ end
 -- one named animation slot and stores its own sound ID, trigger time, speed,
 -- and pitch multiplier.
 local skinAnimationSoundRows = {}
+local scheduleSkinSoundAutoApply
 local skinAnimationSoundHeading = skinEditSection:AddLabel({
     Label = "ANIMATION SOUND EFFECTS - add as many timed sounds as you need",
     TextColor = Color3.fromRGB(105, 190, 255),
@@ -60553,28 +60554,51 @@ local function addSkinAnimationSoundRow(defaults)
     local soundIdBox = skinEditSection:AddTextBox({
         Label = "Sound Effect - Sound ID",
         Placeholder = "Sound asset ID",
+        FocusLostOnly = true,
     })
     local timeBox = skinEditSection:AddTextBox({
         Label = "Sound Effect - Time (seconds)",
         Placeholder = "0.5",
+        FocusLostOnly = true,
     })
     local speedBox = skinEditSection:AddTextBox({
         Label = "Sound Effect - Speed",
         Placeholder = "1",
+        FocusLostOnly = true,
     })
     local pitchBox = skinEditSection:AddTextBox({
         Label = "Sound Effect - Pitch",
         Placeholder = "1",
+        FocusLostOnly = true,
     })
     local row = {
         Slot = slotBox, SoundId = soundIdBox, Time = timeBox,
         Speed = speedBox, Pitch = pitchBox,
     }
     table.insert(skinAnimationSoundRows, row)
+    pcall(function() slotBox:Set("Equip", true) end)
+    pcall(function() timeBox:SetValue("0") end)
+    pcall(function() speedBox:SetValue("1") end)
+    pcall(function() pitchBox:SetValue("1") end)
+    if defaults.Slot then pcall(function() slotBox:Set(defaults.Slot, true) end) end
     if defaults.SoundId then pcall(function() soundIdBox:SetValue(defaults.SoundId) end) end
     if defaults.Time ~= nil then pcall(function() timeBox:SetValue(tostring(defaults.Time)) end) end
     if defaults.Speed ~= nil then pcall(function() speedBox:SetValue(tostring(defaults.Speed)) end) end
     if defaults.Pitch ~= nil then pcall(function() pitchBox:SetValue(tostring(defaults.Pitch)) end) end
+
+    -- Once a sound row is complete, changes apply automatically. Text boxes
+    -- commit on focus loss so partially typed IDs/numbers are not applied.
+    local function changed()
+        if scheduleSkinSoundAutoApply then
+            scheduleSkinSoundAutoApply()
+        end
+    end
+    pcall(function() slotBox:OnChanged(changed) end)
+    pcall(function() soundIdBox:OnChanged(changed) end)
+    pcall(function() timeBox:OnChanged(changed) end)
+    pcall(function() speedBox:OnChanged(changed) end)
+    pcall(function() pitchBox:OnChanged(changed) end)
+
     row.Remove = skinEditSection:AddButton({
         Label = "Remove This Sound Effect",
     })
@@ -60591,6 +60615,9 @@ local function addSkinAnimationSoundRow(defaults)
         pcall(function() speedBox:SetVisible(false) end)
         pcall(function() pitchBox:SetVisible(false) end)
         pcall(function() row.Remove:SetVisible(false) end)
+        if scheduleSkinSoundAutoApply then
+            scheduleSkinSoundAutoApply()
+        end
     end)
     return row
 end
@@ -60946,6 +60973,45 @@ local function applyCurrentSkinEdit()
     else
         skinEditStatus:SetLabel("Applied for this session, but could not save: " .. tostring(saveError))
     end
+end
+
+-- Debounced auto-apply for animation sound rows. It waits until every
+-- non-empty row has valid values and the weapon/skin target is selected.
+local soundAutoApplyToken = 0
+scheduleSkinSoundAutoApply = function()
+    soundAutoApplyToken += 1
+    local token = soundAutoApplyToken
+    task.delay(0.45, function()
+        if token ~= soundAutoApplyToken then return end
+        if #skinAnimationSoundRows == 0 then return end
+
+        local weaponName = tostring(skinEditWeapon.Value or ""):match("^%s*(.-)%s*$")
+        local originalName = tostring(skinEditOriginal.Value or ""):match("^%s*(.-)%s*$")
+        if weaponName == "" or originalName == "" then return end
+
+        local hasCue = false
+        for _, row in ipairs(skinAnimationSoundRows) do
+            local soundId = tostring(row.SoundId.Value or ""):match("^%s*(.-)%s*$")
+            if soundId ~= "" then
+                local normalizedId = normalizeSkinImage(soundId)
+                local triggerTime = tonumber(row.Time.Value)
+                local soundSpeed = tonumber(row.Speed.Value)
+                local soundPitch = tonumber(row.Pitch.Value)
+                local slot = tostring(row.Slot.Value or "Equip")
+                if not normalizedId or not triggerTime or triggerTime < 0
+                    or not soundSpeed or soundSpeed < 0.05 or soundSpeed > 5
+                    or not soundPitch or soundPitch < 0.5 or soundPitch > 2
+                    or not table.find(skinAnimationPresetSlots, slot) then
+                    return
+                end
+                hasCue = true
+            end
+        end
+
+        if hasCue then
+            applyCurrentSkinEdit()
+        end
+    end)
 end
 
 skinEditApply:OnClick(function()
