@@ -62424,7 +62424,8 @@ local function stopConflictingReplacementTracks(animator, incomingSlot)
             Idle = true,
             Shoot = true,
             Reload = true,
-            ["Reload Empty"] = true
+            ["Reload Empty"] = true,
+            Inspect = true
         })
     elseif incomingSlot == "Sprint" then
         stopAnimatorReplacementTracks(animator, { Idle = true })
@@ -62867,21 +62868,26 @@ local function watchWeaponAnimator(animator, firstPerson)
                     soundViewModel, replacementSlot, track
                 )
             end
-            if replacementSlot == "Reload" or replacementSlot == "Reload Empty" then
-                -- The native reload is still playing when no custom reload
-                -- replacement is configured. Wait for that source track to
-                -- finish before returning to the configured idle.
-                stopConflictingReplacementTracks(animator, replacementSlot)
-                local reloadWeaponName = weaponName
-                local reloadPriority = track.Priority
-                local reloadStoppedConnection
-                reloadStoppedConnection = track.Stopped:Connect(function()
-                    if reloadStoppedConnection then
-                        reloadStoppedConnection:Disconnect()
-                        reloadStoppedConnection = nil
+            if replacementSlot == "Reload" or replacementSlot == "Reload Empty"
+                or replacementSlot == "Inspect" then
+                -- Native reload/inspect animations remain untouched when no
+                -- visual replacement is configured. Return to idle only after
+                -- the native action track has completely stopped.
+                if replacementSlot == "Reload" or replacementSlot == "Reload Empty" then
+                    stopConflictingReplacementTracks(animator, replacementSlot)
+                elseif replacementSlot == "Inspect" then
+                    stopConflictingReplacementTracks(animator, "Inspect")
+                end
+                local actionWeaponName = weaponName
+                local actionPriority = track.Priority
+                local actionStoppedConnection
+                actionStoppedConnection = track.Stopped:Connect(function()
+                    if actionStoppedConnection then
+                        actionStoppedConnection:Disconnect()
+                        actionStoppedConnection = nil
                     end
                     task.defer(function()
-                        playIdleReplacementIfClear(animator, reloadWeaponName, reloadPriority)
+                        playIdleReplacementIfClear(animator, actionWeaponName, actionPriority)
                     end)
                 end)
             end
@@ -62952,6 +62958,29 @@ local function watchWeaponAnimator(animator, firstPerson)
         -- Idle may interrupt Shoot or Reload. The Idle slot's conflict rule
         -- below stops those action replacements before the Idle replacement loads.
         stopConflictingReplacementTracks(animator, replacementSlot)
+
+        -- When Idle begins, it must also take over from the game's native
+        -- Inspect track (which is not stored in activeReplacementTracks).
+        -- Resolve each currently playing source track against this weapon's
+        -- configured slot mappings and stop only native Inspect tracks.
+        if replacementSlot == "Idle" then
+            local playingTracks = {}
+            pcall(function() playingTracks = animator:GetPlayingAnimationTracks() end)
+            for _, playingTrack in ipairs(playingTracks) do
+                if playingTrack ~= track and not allowedReplacementTracks[playingTrack] then
+                    local playingAnimation = playingTrack.Animation
+                    if playingAnimation then
+                        local _, playingSlot = getWeaponAnimationReplacement(
+                            weaponName, playingAnimation.AnimationId
+                        )
+                        if normalizeWeaponAnimationSlot(playingSlot) == "Inspect" then
+                            pcall(function() playingTrack:Stop(0.05) end)
+                        end
+                    end
+                end
+            end
+        end
+
         local tracks = activeReplacementTracks[animator]
         if not tracks then
             tracks = {}
@@ -62998,7 +63027,7 @@ local function watchWeaponAnimator(animator, firstPerson)
             -- action replacement is active.
             if replacementSlot == "Equip" or replacementSlot == "Shoot"
                 or replacementSlot == "Sprint" or replacementSlot == "Reload"
-                or replacementSlot == "Reload Empty" then
+                or replacementSlot == "Reload Empty" or replacementSlot == "Inspect" then
                 task.defer(function()
                     playIdleReplacementIfClear(animator, weaponName, priority)
                 end)
