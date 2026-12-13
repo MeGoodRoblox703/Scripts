@@ -1652,3 +1652,54 @@ html[style^="font-size: 93.75%;"] { --chat-font-scaling: 0.9375; }
     --dplus-bgc-radiobar-hover: rgba(26, 51, 84, .88) !important;
     --dplus-bgc-radiobar-selected: rgba(32, 75, 125, .88) !important;
 }
+
+/* =========================================================
+   TRANSPARENCY FIX: apply alpha to the actual painted surfaces,
+   not only to theme variables. Chat and composer stay clear.
+   ========================================================= */
+#app-mount,
+#app-mount .appMount__51fd7,
+#app-mount [class*="guilds"],
+#app-mount [class*="sidebar"],
+#app-mount [class*="privateChannels"],
+#app-mount [class*="membersWrap"],
+#app-mount [class*="members"] {
+    background-color: rgba(9, 25, 48, 0.78) !important;
+}
+
+#app-mount [class*="container"]:not([class*="channelTextArea"]):not([class*="chatContent"]),
+#app-mount [class*="scroller"]:not([class*="messages"]):not([class*="chatContent"]),
+#app-mount [class*="section"],
+#app-mount [class*="card"],
+#app-mount [class*="accountProfileCard"] {
+    background-color: rgba(17, 43, 75, 0.72) !important;
+}
+
+#app-mount [class*="popout"],
+#app-mount [class*="menu"],
+#app-mount [class*="modal"],
+#app-mount [class*="layer"] [class*="root"] {
+    background-color: rgba(16, 38, 66, 0.82) !important;
+}
+
+#app-mount [class*="lookFilled"][class*="colorBrand"],
+#app-mount [class*="bd-button"],
+#app-mount [class*="barFill"],
+#app-mount [class*="tabBar"] [class*="selected"] {
+    background-color: rgba(37, 133, 255, 0.78) !important;
+}
+
+/* Keep the conversation and message composer completely transparent. */
+#app-mount [class*="chatContent"],
+#app-mount [class*="messageList"],
+#app-mount [class*="scrollerContent"],
+#app-mount [class*="messageListItem"],
+#app-mount [class*="cozyMessage"],
+#app-mount [class*="typing"],
+#app-mount [class*="channelTextArea"],
+#app-mount [class*="scrollableContainer"],
+#app-mount [class*="textArea"] {
+    background: transparent !important;
+    background-color: transparent !important;
+    box-shadow: none !important;
+}
