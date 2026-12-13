@@ -1609,3 +1609,46 @@ html[style^="font-size: 93.75%;"] { --chat-font-scaling: 0.9375; }
     background: transparent !important;
     box-shadow: none !important;
 }
+
+/*--- Slightly transparent blue palette ---*/
+.theme-dark,
+.theme-light {
+    /* Semi-transparent blue accents */
+    --brand-experiment: rgba(37, 133, 255, .88) !important;
+    --brand-experiment-500: rgba(57, 143, 255, .88) !important;
+    --brand-experiment-560: rgba(37, 133, 255, .88) !important;
+    --brand-500: rgba(57, 143, 255, .88) !important;
+    --brand-560: rgba(37, 133, 255, .88) !important;
+    --bg-brand: rgba(37, 133, 255, .88) !important;
+    --background-brand: rgba(37, 133, 255, .88) !important;
+    --background-accent: rgba(37, 133, 255, .82) !important;
+
+    /* Blue-tinted interface surfaces with a little transparency */
+    --background-primary: rgba(16, 29, 50, .88) !important;
+    --background-secondary: rgba(12, 25, 44, .86) !important;
+    --background-secondary-alt: rgba(20, 38, 65, .86) !important;
+    --background-tertiary: rgba(9, 20, 38, .88) !important;
+    --background-floating: rgba(19, 36, 61, .90) !important;
+    --background-mobile-primary: rgba(16, 29, 50, .88) !important;
+    --background-mobile-secondary: rgba(12, 25, 44, .86) !important;
+    --input-background: rgba(20, 38, 65, .82) !important;
+    --modal-background: rgba(19, 36, 61, .90) !important;
+    --background-surface-high: rgba(19, 36, 61, .88) !important;
+    --background-surface-higher: rgba(24, 45, 74, .86) !important;
+    --background-surface-highest: rgba(28, 53, 87, .84) !important;
+
+    /* Discord+ surfaces */
+    --dplus-accent-ui: rgba(37, 133, 255, .88) !important;
+    --dplus-accent-ui-hover: rgba(74, 154, 255, .92) !important;
+    --dplus-bgc-ui-base: rgba(13, 27, 48, .86) !important;
+    --dplus-bgc-ui-base-hover: rgba(20, 39, 68, .88) !important;
+    --dplus-bgc-ui-card: rgba(20, 38, 65, .84) !important;
+    --dplus-bgc-ui-card-hover: rgba(26, 51, 84, .88) !important;
+    --dplus-bgc-popout: rgba(18, 35, 60, .90) !important;
+    --dplus-bgc-button: rgba(26, 61, 104, .86) !important;
+    --dplus-bgc-button-hover: rgba(36, 85, 140, .90) !important;
+    --dplus-bgc-server-button: rgba(20, 38, 65, .84) !important;
+    --dplus-bgc-server-button-hover: rgba(26, 51, 84, .88) !important;
+    --dplus-bgc-radiobar-hover: rgba(26, 51, 84, .88) !important;
+    --dplus-bgc-radiobar-selected: rgba(32, 75, 125, .88) !important;
+}
