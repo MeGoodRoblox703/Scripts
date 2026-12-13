@@ -1413,3 +1413,69 @@ html[style^="font-size: 93.75%;"] { --chat-font-scaling: 0.9375; }
 #app-mount [class*="form"] {
     --background-primary: transparent;
 }
+
+/* =========================================================
+   FULL BLUE PALETTE OVERRIDES
+   Recolors the remaining Discord surfaces and controls blue,
+   while leaving the transparent chat/composer rules above intact.
+   ========================================================= */
+.theme-dark,
+.theme-light {
+    /* Discord brand/accent colors */
+    --brand-experiment: #398cff;
+    --brand-experiment-560: #2478ed;
+    --brand-experiment-600: #1768d8;
+    --brand-500: #398cff;
+    --brand-560: #2478ed;
+    --brand-600: #1768d8;
+
+    /* Theme surfaces: deep navy instead of burgundy */
+    --background-primary: #101b2d;
+    --background-secondary: #0c1728;
+    --background-secondary-alt: #14233a;
+    --background-tertiary: #091321;
+    --background-floating: #14233a;
+    --background-mobile-primary: #101b2d;
+    --background-mobile-secondary: #0c1728;
+    --channeltextarea-background: #10213a;
+
+    /* Hover, selected, and active states */
+    --background-modifier-hover: rgba(65, 145, 255, 0.16);
+    --background-modifier-active: rgba(65, 145, 255, 0.24);
+    --background-modifier-selected: rgba(65, 145, 255, 0.30);
+    --background-modifier-accent: rgba(105, 165, 255, 0.16);
+    --background-mentioned: rgba(65, 145, 255, 0.12);
+    --background-mentioned-hover: rgba(65, 145, 255, 0.20);
+
+    /* Borders and interactive controls */
+    --border-subtle: rgba(105, 165, 255, 0.16);
+    --input-background: rgba(16, 33, 58, 0.85);
+    --bg-brand: #398cff;
+    --background-brand: #398cff;
+    --button-filled-brand-background: #398cff;
+    --button-filled-brand-background-hover: #2478ed;
+    --control-primary-background-default: #398cff;
+    --control-primary-background-hover: #2478ed;
+    --radio-group-dot-foreground: #ffffff;
+}
+
+/* Force Discord+ generated cards, popouts, buttons and menus onto blue tones. */
+#app-mount [class*="popout"],
+#app-mount [class*="menu"],
+#app-mount [class*="modal"],
+#app-mount [class*="card"],
+#app-mount [class*="container"] [class*="section"],
+#app-mount [class*="button"]:not([class*="lookLink"]),
+#app-mount [class*="selected"],
+#app-mount [class*="item"]:hover {
+    --dplus-background-color-hue: 215;
+}
+
+/* Make Discord+ accent-derived controls consistently blue. */
+#app-mount [class*="barFill"],
+#app-mount [class*="checkbox"]:checked,
+#app-mount [class*="radio"] [class*="checked"],
+#app-mount [class*="tabBar"] [class*="selected"],
+#app-mount [class*="bd-button"] {
+    --dplus-accent-color-hue: 215;
+}
