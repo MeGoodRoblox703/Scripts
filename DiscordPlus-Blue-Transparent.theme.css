@@ -1479,3 +1479,133 @@ html[style^="font-size: 93.75%;"] { --chat-font-scaling: 0.9375; }
 #app-mount [class*="bd-button"] {
     --dplus-accent-color-hue: 215;
 }
+
+
+/* =========================================================
+   FINAL BLUE OVERRIDE: APPLY COLORS TO DISCORD+ AND DISCORD TOKENS
+   This block intentionally comes last so it overrides the source theme.
+   ========================================================= */
+:root,
+#app-mount,
+#app-mount .theme-dark,
+#app-mount .theme-light,
+.theme-dark,
+.theme-light {
+    /* Discord+ palette */
+    --dplus-accent-color-hue: 212 !important;
+    --dplus-accent-color-saturation: 100% !important;
+    --dplus-accent-color-lightness: 58% !important;
+    --dplus-background-color-hue: 215 !important;
+    --dplus-background-color-saturation-amount: 1.25 !important;
+    --dplus-background-color-saturation-factor: 1.25 !important;
+    --dplus-background-color-lightness-amount: 1 !important;
+    --dplus-background-color-alpha: 0.88 !important;
+
+    /* Discord's newer color tokens */
+    --brand-experiment: #2585ff !important;
+    --brand-experiment-100: #e5f1ff !important;
+    --brand-experiment-200: #c9e1ff !important;
+    --brand-experiment-300: #9bc9ff !important;
+    --brand-experiment-400: #6aafff !important;
+    --brand-experiment-500: #398fff !important;
+    --brand-experiment-560: #2585ff !important;
+    --brand-experiment-600: #176bd1 !important;
+    --brand-experiment-700: #1256a8 !important;
+    --brand-500: #398fff !important;
+    --brand-560: #2585ff !important;
+    --brand-600: #176bd1 !important;
+    --bg-brand: #2585ff !important;
+    --background-brand: #2585ff !important;
+    --background-accent: #2585ff !important;
+
+    /* Navy surfaces for all non-transparent UI */
+    --background-primary: #101d32 !important;
+    --background-secondary: #0c192c !important;
+    --background-secondary-alt: #142641 !important;
+    --background-tertiary: #091426 !important;
+    --background-floating: #13243d !important;
+    --background-mobile-primary: #101d32 !important;
+    --background-mobile-secondary: #0c192c !important;
+    --channeltextarea-background: transparent !important;
+    --input-background: #142641 !important;
+    --modal-background: #13243d !important;
+    --background-surface-high: #13243d !important;
+    --background-surface-higher: #182d4a !important;
+    --background-surface-highest: #1c3557 !important;
+
+    /* Selection and hover surfaces */
+    --background-modifier-hover: rgba(55, 139, 255, .18) !important;
+    --background-modifier-active: rgba(55, 139, 255, .25) !important;
+    --background-modifier-selected: rgba(55, 139, 255, .32) !important;
+    --background-modifier-accent: rgba(100, 165, 255, .18) !important;
+    --background-mentioned: rgba(55, 139, 255, .14) !important;
+    --background-mentioned-hover: rgba(55, 139, 255, .22) !important;
+    --border-subtle: rgba(110, 170, 255, .20) !important;
+
+    /* Discord+ computed surfaces are set directly too, so none retain burgundy. */
+    --dplus-accent-ui: #2585ff !important;
+    --dplus-accent-ui-hover: #4a9aff !important;
+    --dplus-bgc-ui-base: #0d1b30 !important;
+    --dplus-bgc-ui-base-hover: #142744 !important;
+    --dplus-bgc-ui-card: #142641 !important;
+    --dplus-bgc-ui-card-hover: #1a3354 !important;
+    --dplus-bgc-chatmsg: rgba(15, 30, 51, .88) !important;
+    --dplus-bgc-chatmsg-hover: rgba(29, 58, 94, .92) !important;
+    --dplus-bgc-popout: #12233c !important;
+    --dplus-bgc-button: #1a3d68 !important;
+    --dplus-bgc-button-hover: #24558c !important;
+    --dplus-bgc-server-button: #142641 !important;
+    --dplus-bgc-server-button-hover: #1a3354 !important;
+    --dplus-bgc-radiobar-hover: #1a3354 !important;
+    --dplus-bgc-radiobar-selected: #204b7d !important;
+}
+
+/* Explicitly recolor Discord+ surfaces throughout the app. */
+#app-mount .sidebarRegion__23e6b,
+#app-mount [class*="sidebar"],
+#app-mount [class*="guilds"],
+#app-mount [class*="privateChannels"],
+#app-mount [class*="container"] [class*="scroller"],
+#app-mount [class*="members"],
+#app-mount [class*="member"],
+#app-mount [class*="userPopout"],
+#app-mount [class*="userProfile"],
+#app-mount [class*="popout"],
+#app-mount [class*="menu"],
+#app-mount [class*="modal"],
+#app-mount [class*="settings"],
+#app-mount [class*="accountProfileCard"],
+#app-mount [class*="container"] [class*="section"],
+#app-mount [class*="card"] {
+    --dplus-background-color-hue: 215 !important;
+    --dplus-bgc-ui-base: #0d1b30 !important;
+    --dplus-bgc-ui-card: #142641 !important;
+    --dplus-bgc-popout: #12233c !important;
+}
+
+/* Brand buttons, toggles, sliders, selected tabs and links. */
+#app-mount [class*="lookFilled"][class*="colorBrand"],
+#app-mount [class*="button"]:not([class*="lookLink"]),
+#app-mount [class*="barFill"],
+#app-mount [class*="checkbox"]:checked,
+#app-mount [class*="radio"] [class*="checked"],
+#app-mount [class*="tabBar"] [class*="selected"],
+#app-mount [class*="bd-button"],
+#app-mount [class*="selected"],
+#app-mount [aria-selected="true"] {
+    --dplus-accent-color-hue: 212 !important;
+}
+
+/* Preserve the requested fully transparent chat messages and composer. */
+#app-mount [class*="chatContent"],
+#app-mount [class*="messageList"],
+#app-mount [class*="scrollerContent"],
+#app-mount [class*="messageListItem"],
+#app-mount [class*="cozyMessage"],
+#app-mount [class*="typing"],
+#app-mount [class*="channelTextArea"],
+#app-mount [class*="scrollableContainer"],
+#app-mount [class*="textArea"] {
+    background: transparent !important;
+    box-shadow: none !important;
+}
